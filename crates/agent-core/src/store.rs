@@ -86,6 +86,81 @@ CREATE TABLE IF NOT EXISTS audit (
     action TEXT NOT NULL,
     detail TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS incident (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_family TEXT NOT NULL,
+    host TEXT NOT NULL,
+    account TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('open', 'investigating', 'resolved', 'closed')),
+    severity TEXT NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
+    max_risk_score INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS incident_group_idx
+    ON incident (host, account, rule_family, updated_at);
+
+CREATE TABLE IF NOT EXISTS alert (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint TEXT NOT NULL UNIQUE,
+    rule_id TEXT NOT NULL,
+    rule_version TEXT NOT NULL,
+    rule_family TEXT NOT NULL,
+    host TEXT NOT NULL,
+    account TEXT NOT NULL,
+    source_ip TEXT NOT NULL,
+    trigger_generation TEXT NOT NULL,
+    trigger_record_id TEXT NOT NULL,
+    incident_id INTEGER NOT NULL,
+    risk_score INTEGER NOT NULL,
+    risk_level TEXT NOT NULL CHECK (risk_level IN ('low', 'medium', 'high', 'critical')),
+    score_json TEXT NOT NULL,
+    matched_count INTEGER NOT NULL,
+    window_start TEXT NOT NULL,
+    window_end TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (incident_id) REFERENCES incident (id)
+);
+CREATE INDEX IF NOT EXISTS alert_incident_idx ON alert (incident_id, id);
+
+CREATE TABLE IF NOT EXISTS alert_evidence (
+    alert_id INTEGER NOT NULL,
+    generation TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('trigger', 'failure')),
+    occurred_at TEXT NOT NULL,
+    PRIMARY KEY (alert_id, generation, record_id, role),
+    FOREIGN KEY (alert_id) REFERENCES alert (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS case_entry (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('alert', 'status', 'note')),
+    actor TEXT NOT NULL,
+    body TEXT,
+    alert_id INTEGER,
+    old_value TEXT,
+    new_value TEXT,
+    FOREIGN KEY (incident_id) REFERENCES incident (id)
+);
+CREATE INDEX IF NOT EXISTS case_entry_incident_idx ON case_entry (incident_id, id);
+
+CREATE TABLE IF NOT EXISTS suppression (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_id TEXT NOT NULL,
+    host TEXT,
+    account TEXT,
+    reason TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS suppression_rule_idx ON suppression (rule_id, expires_at);
 ";
 
 /// Outcome of trying to admit one source record.
@@ -261,6 +336,7 @@ impl Store {
                 received,
             ],
         )?;
+        crate::detection::evaluate_event(&transaction, event, received_at)?;
         transaction.commit()?;
         Ok(Admission::Inserted)
     }
@@ -555,7 +631,7 @@ fn decompress(payload: Vec<u8>) -> Result<String, StoreError> {
     Ok(String::from_utf8(decoder.finish()?)?)
 }
 
-fn audit(
+pub(crate) fn audit(
     transaction: &rusqlite::Transaction<'_>,
     at: DateTime<Utc>,
     action: &str,

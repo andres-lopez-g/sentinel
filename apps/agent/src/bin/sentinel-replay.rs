@@ -132,10 +132,11 @@ fn demo_script() -> Vec<DemoEvent> {
         "203.0.113.9",
     );
 
-    // Attack-like sequence: five failures then a success from one IP.
+    // Attack-like sequence: five failures in five minutes then a success
+    // within ten minutes from one IP for the same account.
     for step in 0..5 {
         push(
-            62 - step * 2,
+            62 - step,
             DemoOutcome::Failure,
             "j.doe",
             "S-1-5-21-100-200-300-1002",
@@ -302,16 +303,25 @@ fn main() -> ExitCode {
     }
 
     match store.health() {
-        Ok(health) => println!(
-            "generation={} admitted={} duplicates={} conflicts={} failed={} facts={} open_gaps={}",
-            health.generation,
-            admitted,
-            duplicates,
-            conflicts,
-            failed,
-            health.fact_count,
-            health.open_gaps
-        ),
+        Ok(health) => {
+            let alerts = store
+                .alerts(None, 200)
+                .map(|items| items.len())
+                .unwrap_or(0);
+            let incidents = store.incidents(200).map(|items| items.len()).unwrap_or(0);
+            println!(
+                "generation={} admitted={} duplicates={} conflicts={} failed={} facts={} open_gaps={} alerts={} incidents={}",
+                health.generation,
+                admitted,
+                duplicates,
+                conflicts,
+                failed,
+                health.fact_count,
+                health.open_gaps,
+                alerts,
+                incidents
+            );
+        }
         Err(error) => eprintln!("cannot read health: {error}"),
     }
     if failed > 0 {
@@ -368,5 +378,34 @@ mod tests {
         let event = parse_event_xml(&guest.0, "demo-test").unwrap();
         assert_eq!(event.user.name.as_deref(), Some("guest"));
         assert_eq!(event.source.ip, None);
+    }
+
+    #[test]
+    fn demo_dataset_creates_one_incident_with_complete_evidence() {
+        let now = "2026-12-22T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "sentinel-replay-demo-{}-{}.db",
+            std::process::id(),
+            now.timestamp_millis()
+        ));
+        let mut store = Store::open(&path).unwrap();
+        for (xml, received) in demo_events(now, "demo-test") {
+            let event = parse_event_xml(&xml, "demo-test").unwrap();
+            store.admit(&event, &xml, received).unwrap();
+        }
+        let incidents = store.incidents(10).unwrap();
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].account, "j.doe");
+        let alert = store.alerts(None, 10).unwrap()[0].clone();
+        assert_eq!(alert.rule_id, "auth_failure_burst_then_success");
+        assert_eq!(alert.matched_count, 5);
+        let detail = store.incident_detail(incidents[0].id).unwrap().unwrap();
+        assert_eq!(detail.alerts[0].evidence.len(), 6);
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let mut file = path.clone().into_os_string();
+            file.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(file));
+        }
     }
 }
