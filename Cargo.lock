@@ -633,6 +633,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sentinel-linux-source"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "sentinel-protocol",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "sentinel-protocol"
 version = "0.1.0"
 dependencies = [
