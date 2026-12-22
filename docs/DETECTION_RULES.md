@@ -12,7 +12,7 @@ Rules are compiled into the binary with an explicit version. Alerts store `rule_
 
 ## Matching semantics
 
-- Evaluated records are Windows Security logons: code `4625`, outcome `failure`, and code `4624`, outcome `success`.
+- Evaluated records are authentication logons from both sources: Windows Security `4625` failure / `4624` success and Linux SSH `1002` failure / `1001` success. The rule key and windows are identical across sources.
 - The key is exact host name, ASCII case-insensitive target account and exact source IP. A missing or placeholder source IP (`-`) is excluded from the chain; it is never treated as a matching value.
 - Only occurrence timestamps are used for windows; receipt time sets alert creation, incident grouping and suppression checks.
 - A failure must occur at or before the triggering success and within 15 minutes before it (the five-minute burst window plus the ten-minute follow-up window).
@@ -139,18 +139,18 @@ Example incident detail (abbreviated evidence):
 
 ## Synthetic demo and verification
 
-The `sentinel-replay --demo` dataset contains five failures in five minutes for `j.doe` from `203.0.113.45` followed by a success nine minutes later. Replay now prints `alerts=1 incidents=1`, and the explorer displays the critical incident; opening it shows all six evidence links, lets the analyst explore linked events, add notes and transition status.
+The `sentinel-replay --demo` dataset contains five failures in five minutes for `j.doe` from `203.0.113.45` followed by a success nine minutes later; `sentinel-replay --linux-demo` produces the equivalent OpenSSH failure/success sequence with codes `1002`/`1001` on host `edge-01`. Both replays print `alerts=1 incidents=1`, and the explorer displays the critical incident; opening it shows all six evidence links, lets the analyst explore linked events, add notes and transition status.
 
 Automated tests cover:
 
 - pure matching boundaries, key isolation, case-insensitivity, sorting and fingerprint versioning in `crates/detection`;
-- positive alerts, ordinary administrative traffic, missing IPs, late/out-of-order failures, idempotent replay, grouping gaps, closed-incident behavior, notes, transitions, suppressions and score components in `crates/agent-core/tests/detection.rs`;
+- positive alerts, ordinary administrative traffic, missing IPs, late/out-of-order failures, idempotent replay, grouping gaps, closed-incident behavior, notes, transitions, suppressions and score components in `crates/agent-core/tests/detection.rs`, including the Linux SSH `1001`/`1002` code path;
 - HTTP routes, auth, validation, conflict handling and persistence in `apps/api/tests/api.rs`;
-- the demo dataset producing one incident with six evidence links in `apps/agent/src/bin/sentinel-replay.rs`.
+- the Windows and Linux demo datasets each producing one incident with six evidence links in `apps/agent/src/bin/sentinel-replay.rs`.
 
 ## Limitations
 
-- Only the Windows 4624/4625 authentication rule is implemented; Linux SSH/journal mapping and the sensitive-execution and elevation-file rules remain future work.
+- Only the authentication burst-success rule is implemented (mapping Windows `4624`/`4625` and Linux SSH `1001`/`1002`); sensitive-execution and elevation-file rules remain future work.
 - Service-account cohorts, asset criticality and environment-specific thresholds are not configurable in this release; use suppressions for maintenance windows.
 - Evaluation happens as records are admitted. There is no separate historical backfill job beyond late-event re-evaluation of in-window successes, and events imported before this version are not rescanned automatically.
 - The local API has one shared loopback bearer token and no per-analyst authentication; actor labels are cooperative metadata.

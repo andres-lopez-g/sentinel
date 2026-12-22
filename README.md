@@ -28,7 +28,8 @@ Still pending: Windows service packaging and clean-VM privilege/rollover verific
 # Includes a failed burst followed by a success that raises one critical incident.
 cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --demo
 
-# Or 21 synthetic OpenSSH journal events normalized by the Linux parser
+# Or 21 synthetic OpenSSH journal events normalized by the Linux parser;
+# raises one critical incident for the same burst-then-success pattern
 cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --linux-demo
 
 # Start the loopback API and embedded explorer; open the printed URL

@@ -6,7 +6,7 @@ This is the implemented Linux local-profile collector. It reads OpenSSH authenti
 
 - Source: `journalctl --no-pager --output=json` filtered by `SYSLOG_IDENTIFIER` `sshd` and `sshd-session`.
 - Normalized source namespace: `linux.journal`; `sentinel.provider` keeps the journal identifier that emitted the line.
-- Event codes: `1001` for successful authentication (`Accepted ...`) and `1002` for failed authentication (`Failed ...`).
+- Event codes: `1001` for successful authentication (`Accepted ...`) and `1002` for failed authentication (`Failed ...`). Both codes feed the authentication burst-success detection rule alongside Windows `4624`/`4625`.
 - `sentinel.record_id` is the journal `__CURSOR`. It is an opaque string, so `source_state.last_record_id` stays `NULL` and the persisted bookmark lives in `source_state.bookmark_xml`.
 - The raw payload stored in `raw_event` is the original `journalctl -o json` line, and the normalized event JSON is stored in `fact.normalized_json`.
 
@@ -89,7 +89,7 @@ Example normalized failure:
 cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --linux-demo
 ```
 
-The dataset includes normal publickey/password logins and a five-failure burst followed by a successful login for `j.doe` from `203.0.113.45`. The explorer's code filter includes the `1001` and `1002` checkboxes.
+The dataset includes normal publickey/password logins and a five-failure burst followed by a successful login for `j.doe` from `203.0.113.45`; it raises one critical incident with six evidence links. The explorer's code filter includes the `1001` and `1002` checkboxes.
 
 ## Verification status and limits
 
