@@ -255,3 +255,100 @@ fn stale_bookmark_starts_new_generation_and_records_gap() {
     assert_eq!(gaps[0].generation, state.generation);
     assert_eq!(gaps[0].lower_bound, None);
 }
+
+fn write_failing_journalctl(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tail = entry_line(
+        "tail-cursor",
+        (Utc::now() - Duration::minutes(7)).timestamp_micros(),
+        "sshd",
+        "Accepted publickey for bootstrap from 192.0.2.1 port 22 ssh2",
+    );
+    let script = format!(
+        r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    --lines=1) printf '%s\n' '{tail}'; exit 0 ;;
+    --lines=200) echo "Permission denied" >&2; exit 1 ;;
+  esac
+done
+exit 0
+"#
+    );
+    let path = dir.join("failing-journalctl.sh");
+    std::fs::write(&path, script).unwrap();
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    path
+}
+
+#[test]
+fn journal_failure_records_gap_and_recovers_on_next_run() {
+    let dir = TempDir::new();
+    let failing_dir = dir.path.join("failing");
+    std::fs::create_dir_all(&failing_dir).unwrap();
+    let failing = write_failing_journalctl(&failing_dir);
+    let database = dir.path.join("agent.db");
+
+    let output = run_agent(&database, &failing);
+    assert!(
+        !output.status.success(),
+        "failing agent should exit nonzero"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Permission denied"),
+        "stderr should report the journal failure: {stderr}"
+    );
+    {
+        let store = Store::open(&database).unwrap();
+        let health = store.health().unwrap();
+        assert_eq!(health.source, "linux.journal");
+        assert_eq!(health.generation, "local-1");
+        assert_eq!(health.fact_count, 0);
+        assert_eq!(
+            health.degraded_reason.as_deref(),
+            Some("journal_unavailable")
+        );
+        let gaps = store.gaps(true).unwrap();
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].reason, "journal_unavailable");
+        assert_eq!(gaps[0].generation, "local-1");
+        assert!(store.source_state().unwrap().is_some());
+    }
+
+    // A second failed process reuses the open gap instead of duplicating it.
+    let output = run_agent(&database, &failing);
+    assert!(!output.status.success());
+    {
+        let store = Store::open(&database).unwrap();
+        assert_eq!(store.gaps(false).unwrap().len(), 1);
+        assert_eq!(store.gaps(true).unwrap().len(), 1);
+    }
+
+    // Once the journal is readable again, the same database resumes and the
+    // open gap is resolved before admitting the batch.
+    let good = write_fake_journalctl(&dir.path, &burst_lines());
+    let output = run_agent(&database, &good);
+    assert!(
+        output.status.success(),
+        "recovered agent failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let store = Store::open(&database).unwrap();
+    let (facts, failures, successes) = count_by_code(&store);
+    assert_eq!((facts, failures, successes), (6, 5, 1));
+    let health = store.health().unwrap();
+    assert_eq!(health.degraded_reason, None);
+    assert_eq!(health.open_gaps, 0);
+    assert!(store.gaps(true).unwrap().is_empty());
+    let all_gaps = store.gaps(false).unwrap();
+    assert_eq!(all_gaps.len(), 1);
+    assert!(all_gaps[0].recovered_at.is_some());
+    let state = store.source_state().unwrap().unwrap();
+    assert_eq!(state.source, "linux.journal");
+    assert_eq!(state.generation, "local-1");
+    assert_eq!(state.bookmark_xml.as_deref(), Some("c6"));
+}
