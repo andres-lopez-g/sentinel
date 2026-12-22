@@ -1,0 +1,61 @@
+[Unit]
+Description=Sentinel loopback API and analyst explorer
+# The agent and API share one SQLite database in WAL mode. Ordering after the
+# agent gives the collector a chance to create the database first, but there
+# is no Requires=/BindsTo=: the API can serve an existing database on its own
+# and restarting either process must not tear down the other. SQLite WAL and
+# busy timeouts handle concurrent access between the two services.
+After=sentinel-agent.service
+# No After=network.target: the listener is loopback-only and needs no network.
+# systemd-journald is only the log sink, not a runtime dependency.
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sentinel-api --database /var/lib/sentinel/sentinel.db --bind 127.0.0.1:8787
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+
+# Same dedicated account and state directory as sentinel-agent.service. The
+# bearer token lives next to the database at /var/lib/sentinel/sentinel.db.token
+# with mode 0600; both files are readable only by the sentinel user/root.
+# The API refuses any non-loopback bind address. It has no TLS, so never
+# expose 127.0.0.1:8787 through a proxy, port-forward or firewall rule without
+# adding authentication and transport security first.
+User=sentinel
+Group=sentinel
+
+StateDirectory=sentinel
+StateDirectoryMode=0700
+UMask=0077
+
+# Hardening: the API does not call journalctl, so it needs fewer privileges
+# than the agent while keeping the same filesystem and capability restrictions.
+# AF_INET/AF_INET6 are required to listen on 127.0.0.1:8787 (and optionally
+# ::1); AF_UNIX is left available for local tooling and logging internals.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
