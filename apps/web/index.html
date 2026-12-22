@@ -83,6 +83,34 @@
           </div>
         </section>
 
+        <section aria-labelledby="incidents-title">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Detecciones</p>
+              <h2 id="incidents-title">Alertas e incidentes</h2>
+            </div>
+            <p id="rules-meta" class="meta"></p>
+          </div>
+          <div class="panel table-panel">
+            <table class="data-table compact">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Severidad</th>
+                  <th>Riesgo</th>
+                  <th>Estado</th>
+                  <th>Host</th>
+                  <th>Cuenta</th>
+                  <th>Alertas</th>
+                  <th>Actualizado (UTC)</th>
+                </tr>
+              </thead>
+              <tbody id="incidents-body"></tbody>
+            </table>
+            <p id="incidents-empty" class="empty" hidden>Sin incidentes detectados.</p>
+          </div>
+        </section>
+
         <section aria-labelledby="events-title">
           <div class="section-head">
             <div>
@@ -196,6 +224,61 @@
         <h3>XML original</h3>
         <pre id="detail-raw" class="code-block"></pre>
       </section>
+    </dialog>
+
+    <dialog id="incident-dialog" class="detail-dialog" aria-labelledby="incident-title">
+      <div class="detail-head">
+        <div>
+          <p class="eyebrow">Investigación</p>
+          <h2 id="incident-title">Detalle del incidente</h2>
+        </div>
+        <button id="incident-close" class="btn" type="button">Cerrar</button>
+      </div>
+      <p id="incident-message" class="banner" role="status" hidden></p>
+      <div id="incident-summary" class="detail-grid"></div>
+      <section class="detail-section">
+        <h3>Alertas y evidencia</h3>
+        <div id="incident-alerts" class="alert-list"></div>
+      </section>
+      <section class="detail-section">
+        <h3>Línea de tiempo</h3>
+        <ol id="incident-timeline" class="timeline"></ol>
+      </section>
+      <div class="workflow-grid">
+        <form id="status-form" class="panel workflow-form">
+          <h3>Actualizar estado</h3>
+          <div class="field">
+            <label for="status-next">Nuevo estado</label>
+            <select id="status-next">
+              <option value="investigating">Investigando</option>
+              <option value="resolved">Resuelto</option>
+              <option value="closed">Cerrado</option>
+              <option value="open">Reabrir</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="status-reason">Motivo (obligatorio al reabrir)</label>
+            <input id="status-reason" type="text" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="status-actor">Analista</label>
+            <input id="status-actor" type="text" value="analyst" autocomplete="off" />
+          </div>
+          <button class="btn btn-primary" type="submit">Guardar estado</button>
+        </form>
+        <form id="note-form" class="panel workflow-form">
+          <h3>Agregar nota</h3>
+          <div class="field">
+            <label for="note-body">Nota de investigación</label>
+            <textarea id="note-body" rows="4" maxlength="4000"></textarea>
+          </div>
+          <div class="field">
+            <label for="note-actor">Analista</label>
+            <input id="note-actor" type="text" value="analyst" autocomplete="off" />
+          </div>
+          <button class="btn btn-primary" type="submit">Agregar nota</button>
+        </form>
+      </div>
     </dialog>
 
     <footer class="footer">

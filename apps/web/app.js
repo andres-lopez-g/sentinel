@@ -9,6 +9,9 @@
     selectedKey: null,
     loadingEvents: false,
     loadingDetail: false,
+    incidents: [],
+    activeIncident: null,
+    loadingIncident: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -50,6 +53,22 @@
     detailSummary: $("detail-summary"),
     detailNormalized: $("detail-normalized"),
     detailRaw: $("detail-raw"),
+    rulesMeta: $("rules-meta"),
+    incidentsBody: $("incidents-body"),
+    incidentsEmpty: $("incidents-empty"),
+    incidentDialog: $("incident-dialog"),
+    incidentClose: $("incident-close"),
+    incidentMessage: $("incident-message"),
+    incidentSummary: $("incident-summary"),
+    incidentAlerts: $("incident-alerts"),
+    incidentTimeline: $("incident-timeline"),
+    statusForm: $("status-form"),
+    statusNext: $("status-next"),
+    statusReason: $("status-reason"),
+    statusActor: $("status-actor"),
+    noteForm: $("note-form"),
+    noteBody: $("note-body"),
+    noteActor: $("note-actor"),
   };
 
   const pad = (value) => String(value).padStart(2, "0");
@@ -125,9 +144,13 @@
     els.app.hidden = false;
   }
 
-  async function api(path) {
+  async function api(path, options = {}) {
+    const headers = { Authorization: `Bearer ${state.token}` };
+    if (options.body !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetch(path, {
-      headers: { Authorization: `Bearer ${state.token}` },
+      method: options.method || "GET",
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
       cache: "no-store",
     });
     let data = null;
@@ -231,6 +254,209 @@
       }
       els.gapsBody.append(tr);
     }
+  }
+
+  const severityLabels = {
+    low: "Baja",
+    medium: "Media",
+    high: "Alta",
+    critical: "Crítica",
+  };
+
+  const statusLabels = {
+    open: "Abierto",
+    investigating: "Investigando",
+    resolved: "Resuelto",
+    closed: "Cerrado",
+  };
+
+  function pill(text, tone) {
+    const span = document.createElement("span");
+    span.className = `badge badge-${tone}`;
+    span.textContent = text;
+    return span;
+  }
+
+  function setIncidentMessage(message) {
+    if (!message) {
+      els.incidentMessage.hidden = true;
+      els.incidentMessage.textContent = "";
+      return;
+    }
+    els.incidentMessage.hidden = false;
+    els.incidentMessage.textContent = message;
+  }
+
+  async function loadRules() {
+    try {
+      const data = await api("/api/v1/rules");
+      const rules = Array.isArray(data.items) ? data.items : [];
+      els.rulesMeta.textContent = rules.length
+        ? rules.map((rule) => `${rule.id} v${rule.version} · ${rule.title}`).join(" | ")
+        : "Sin reglas activas";
+    } catch (error) {
+      if (error.message !== "unauthorized") els.rulesMeta.textContent = "Reglas no disponibles";
+    }
+  }
+
+  async function loadIncidents() {
+    const data = await api("/api/v1/incidents?limit=100");
+    state.incidents = Array.isArray(data.items) ? data.items : [];
+    renderIncidents();
+  }
+
+  function renderIncidents() {
+    els.incidentsBody.replaceChildren();
+    els.incidentsEmpty.hidden = state.incidents.length > 0;
+    for (const incident of state.incidents) {
+      const row = document.createElement("tr");
+      row.className = "incident-row";
+      row.tabIndex = 0;
+      row.setAttribute("role", "button");
+      row.setAttribute("aria-label", `Abrir incidente ${incident.id}`);
+      row.append(
+        td(`#${incident.id}`, "mono-cell"),
+      );
+      const severityCell = document.createElement("td");
+      severityCell.append(pill(severityLabels[incident.severity] || incident.severity, incident.severity));
+      row.append(severityCell);
+      row.append(td(String(incident.risk_score), "mono-cell"));
+      const statusCell = document.createElement("td");
+      statusCell.append(pill(statusLabels[incident.status] || incident.status, `status-${incident.status}`));
+      row.append(statusCell);
+      row.append(
+        td(incident.host, "mono-cell"),
+        td(incident.account, "mono-cell"),
+        td(String(incident.alert_count), "mono-cell"),
+        td(fmtUtc(incident.updated_at), "mono-cell"),
+      );
+      const open = () => openIncident(incident.id);
+      row.addEventListener("click", open);
+      row.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          open();
+        }
+      });
+      els.incidentsBody.append(row);
+    }
+  }
+
+  async function openIncident(id) {
+    if (state.loadingIncident) return;
+    state.loadingIncident = true;
+    state.activeIncidentDetail = null;
+    setIncidentMessage("");
+    if (!els.incidentDialog.open) els.incidentDialog.showModal();
+    try {
+      const detail = await api(`/api/v1/incidents/${id}`);
+      state.activeIncidentDetail = detail;
+      renderIncidentDetail(detail);
+    } catch (error) {
+      if (error.message !== "unauthorized") {
+        setIncidentMessage(`No se pudo abrir el incidente: ${error.message}`);
+      }
+    } finally {
+      state.loadingIncident = false;
+    }
+  }
+
+  function renderIncidentDetail(detail) {
+    const incident = detail.incident;
+    const fields = [
+      ["Incidente", `#${incident.id}`, true],
+      ["Estado", statusLabels[incident.status] || incident.status, true],
+      ["Severidad", severityLabels[incident.severity] || incident.severity, true],
+      ["Riesgo", `${incident.risk_score}/100`, true],
+      ["Revisión", String(incident.revision), true],
+      ["Host", incident.host, true],
+      ["Cuenta", incident.account, true],
+      ["Creado", fmtUtc(incident.created_at), true],
+      ["Actualizado", fmtUtc(incident.updated_at), true],
+    ];
+    els.incidentSummary.replaceChildren(
+      ...fields.map(([label, value, mono]) => detailItem(label, value, mono)),
+    );
+
+    els.incidentAlerts.replaceChildren();
+    for (const alert of detail.alerts) {
+      const card = document.createElement("article");
+      card.className = "alert-card";
+      const head = document.createElement("div");
+      head.className = "alert-head";
+      const title = document.createElement("p");
+      title.className = "alert-title";
+      title.textContent = `${alert.rule_id} v${alert.rule_version}`;
+      head.append(
+        title,
+        pill(severityLabels[alert.risk_level] || alert.risk_level, alert.risk_level),
+        pill(`${alert.risk_score}/100`, "risk"),
+      );
+      const meta = document.createElement("p");
+      meta.className = "meta";
+      meta.textContent =
+        `Ventana ${fmtUtc(alert.window_start)} → ${fmtUtc(alert.window_end)} · ` +
+        `componentes base ${alert.score.base_rule_impact} + corroboración ${alert.score.corroboration} + criticidad ${alert.score.asset_criticality} · ` +
+        `huella ${alert.fingerprint}`;
+      const evidenceList = document.createElement("div");
+      evidenceList.className = "evidence-list";
+      for (const item of alert.evidence) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "evidence-link";
+        const role = item.role === "trigger" ? "Disparador" : "Fallo";
+        button.textContent = `${role} · ${fmtUtc(item.occurred_at)} · ${item.generation}/${item.record_id}`;
+        button.addEventListener("click", () => {
+          els.incidentDialog.close();
+          openDetail({ generation: item.generation, record_id: item.record_id });
+        });
+        evidenceList.append(button);
+      }
+      card.append(head, meta, evidenceList);
+      els.incidentAlerts.append(card);
+    }
+
+    els.incidentTimeline.replaceChildren();
+    for (const entry of detail.timeline) {
+      const item = document.createElement("li");
+      item.className = "timeline-item";
+      const top = document.createElement("div");
+      top.className = "timeline-top";
+      const dot = document.createElement("span");
+      dot.className = `timeline-kind timeline-kind-${entry.kind}`;
+      dot.textContent = entry.kind;
+      top.append(
+        dot,
+        tdText(entry.actor, "timeline-actor"),
+        tdText(fmtUtc(entry.at), "timeline-time mono-cell"),
+      );
+      item.append(top);
+      let bodyText = entry.body || "";
+      if (entry.kind === "status") {
+        const transition = `${entry.old_value || "—"} → ${entry.new_value || "—"}`;
+        bodyText = bodyText ? `${transition} · ${bodyText}` : transition;
+      }
+      if (entry.alert_id !== null && entry.alert_id !== undefined) {
+        bodyText = `${bodyText} · alerta #${entry.alert_id}`;
+      }
+      if (bodyText) item.append(tdText(bodyText, "timeline-body"));
+      els.incidentTimeline.append(item);
+    }
+
+    const nextByStatus = {
+      open: "investigating",
+      investigating: "resolved",
+      resolved: "closed",
+      closed: "open",
+    };
+    els.statusNext.value = nextByStatus[incident.status] || "investigating";
+  }
+
+  function tdText(text, className) {
+    const node = document.createElement("span");
+    if (className) node.className = className;
+    node.textContent = text;
+    return node;
   }
 
   function filterParams() {
@@ -472,7 +698,7 @@
   async function refreshAll() {
     if (!state.token) return;
     setBanner("");
-    const tasks = [loadHealth(), loadGaps(), loadEvents()];
+    const tasks = [loadHealth(), loadGaps(), loadIncidents(), loadRules(), loadEvents()];
     try {
       await Promise.all(tasks);
     } catch (error) {
@@ -484,7 +710,7 @@
   async function poll() {
     if (!state.token || document.hidden || !els.autoRefresh.checked) return;
     try {
-      await Promise.all([loadHealth(), loadGaps()]);
+      await Promise.all([loadHealth(), loadGaps(), loadIncidents()]);
       if (els.connStatus.classList.contains("status-error")) setConnStatus("Conectado", "ok");
     } catch (error) {
       if (error.message !== "unauthorized") {
@@ -531,6 +757,75 @@
         event.clientY >= rect.top &&
         event.clientY <= rect.bottom;
       if (!inside) els.dialog.close();
+    });
+
+    els.incidentClose.addEventListener("click", () => els.incidentDialog.close());
+    els.incidentDialog.addEventListener("click", (event) => {
+      const rect = els.incidentDialog.getBoundingClientRect();
+      const inside =
+        event.clientX >= rect.left &&
+        event.clientX <= rect.right &&
+        event.clientY >= rect.top &&
+        event.clientY <= rect.bottom;
+      if (!inside) els.incidentDialog.close();
+    });
+
+    els.statusForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const detail = state.activeIncidentDetail;
+      if (!detail) return;
+      const reason = els.statusReason.value.trim();
+      const body = {
+        expected_revision: detail.incident.revision,
+        status: els.statusNext.value,
+        actor: els.statusActor.value.trim(),
+      };
+      if (reason) body.reason = reason;
+      try {
+        const updated = await api(`/api/v1/incidents/${detail.incident.id}`, {
+          method: "PATCH",
+          body,
+        });
+        state.activeIncidentDetail = updated;
+        renderIncidentDetail(updated);
+        els.statusReason.value = "";
+        setIncidentMessage("");
+        await loadIncidents();
+      } catch (error) {
+        if (error.message !== "unauthorized") {
+          setIncidentMessage(`No se pudo actualizar el incidente: ${error.message}`);
+        }
+      }
+    });
+
+    els.noteForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const detail = state.activeIncidentDetail;
+      if (!detail) return;
+      const note = els.noteBody.value.trim();
+      if (!note) {
+        setIncidentMessage("La nota no puede estar vacía.");
+        return;
+      }
+      try {
+        const updated = await api(`/api/v1/incidents/${detail.incident.id}/notes`, {
+          method: "POST",
+          body: {
+            expected_revision: detail.incident.revision,
+            actor: els.noteActor.value.trim(),
+            note,
+          },
+        });
+        state.activeIncidentDetail = updated;
+        renderIncidentDetail(updated);
+        els.noteBody.value = "";
+        setIncidentMessage("");
+        await loadIncidents();
+      } catch (error) {
+        if (error.message !== "unauthorized") {
+          setIncidentMessage(`No se pudo agregar la nota: ${error.message}`);
+        }
+      }
     });
   }
 

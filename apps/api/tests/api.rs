@@ -223,7 +223,10 @@ async fn static_ui_is_served_with_security_headers() {
         .unwrap()
         .contains("default-src 'self'"));
     assert!(headers.contains_key("x-request-id"));
-    assert!(String::from_utf8_lossy(&body).contains("Sentinel"));
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("Sentinel"));
+    assert!(html.contains("incident-dialog"));
+    assert!(html.contains("incidents-body"));
 
     let (status, headers, body) = call(&app, Method::GET, "/app.js", None, None).await;
     assert_eq!(status, StatusCode::OK);
@@ -233,7 +236,9 @@ async fn static_ui_is_served_with_security_headers() {
         .to_str()
         .unwrap()
         .contains("javascript"));
-    assert!(String::from_utf8_lossy(&body).contains("api/v1/events"));
+    let js = String::from_utf8_lossy(&body);
+    assert!(js.contains("api/v1/events"));
+    assert!(js.contains("/api/v1/incidents"));
 
     let (status, _, body) = call(&app, Method::GET, "/styles.css", None, None).await;
     assert_eq!(status, StatusCode::OK);
