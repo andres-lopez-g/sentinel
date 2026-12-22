@@ -288,7 +288,7 @@ fn linux_demo_script() -> Vec<LinuxDemoEvent> {
 
     for step in 0..5 {
         events.push(LinuxDemoEvent {
-            offset_minutes: 62 - step * 2,
+            offset_minutes: 62 - step,
             success: false,
             user: "j.doe",
             ip: "203.0.113.45",
