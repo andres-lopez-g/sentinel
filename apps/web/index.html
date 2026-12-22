@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Sentinel · Explorador local</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <div>
+          <p class="eyebrow">SIEM self-hosted · perfil de un host</p>
+          <h1>Sentinel <span>Explorer</span></h1>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="conn-status" class="status-pill status-idle" role="status" aria-live="polite">Sin conectar</span>
+        <label class="switch" for="auto-refresh">
+          <input id="auto-refresh" type="checkbox" checked />
+          <span>Auto 5 s</span>
+        </label>
+        <button id="refresh-button" class="btn btn-primary" type="button">Actualizar</button>
+      </div>
+    </header>
+
+    <main class="page">
+      <section id="token-gate" class="panel gate" aria-labelledby="gate-title" hidden>
+        <p class="eyebrow">Acceso local</p>
+        <h2 id="gate-title">Pega el token de la API</h2>
+        <p class="muted">
+          El servidor imprime una URL con <code>#token=…</code> al iniciar. También puedes leer el token desde
+          <code>sentinel.db.token</code>.
+        </p>
+        <form id="token-form" class="gate-form">
+          <label for="token-input">Token</label>
+          <input id="token-input" name="token" type="password" autocomplete="off" spellcheck="false" required />
+          <button class="btn btn-primary" type="submit">Entrar</button>
+        </form>
+        <p id="gate-error" class="form-error" role="alert" hidden></p>
+      </section>
+
+      <div id="app" hidden>
+        <p id="banner-error" class="banner banner-error" role="alert" hidden></p>
+
+        <section aria-labelledby="health-title">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Estado de la fuente</p>
+              <h2 id="health-title">Salud del colector</h2>
+            </div>
+            <p id="health-meta" class="meta"></p>
+          </div>
+          <div id="health-cards" class="cards"></div>
+        </section>
+
+        <section aria-labelledby="gaps-title">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Cobertura</p>
+              <h2 id="gaps-title">Brechas de recolección</h2>
+            </div>
+            <span id="gaps-count" class="counter">0</span>
+          </div>
+          <div class="panel table-panel">
+            <table class="data-table compact">
+              <thead>
+                <tr>
+                  <th>Observada (UTC)</th>
+                  <th>Motivo</th>
+                  <th>Generación</th>
+                  <th>Último bueno</th>
+                  <th>Pérdida mínima</th>
+                  <th>Recuperada (UTC)</th>
+                </tr>
+              </thead>
+              <tbody id="gaps-body"></tbody>
+            </table>
+            <p id="gaps-empty" class="empty" hidden>Sin brechas registradas.</p>
+          </div>
+        </section>
+
+        <section aria-labelledby="events-title">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Investigación</p>
+              <h2 id="events-title">Eventos de autenticación</h2>
+            </div>
+            <p class="meta">Orden: recepción descendente · tiempos en UTC</p>
+          </div>
+
+          <form id="filters" class="panel filters" aria-label="Filtros de eventos">
+            <div class="field">
+              <label for="filter-from">Desde (hora local)</label>
+              <input id="filter-from" name="from" type="datetime-local" />
+            </div>
+            <div class="field">
+              <label for="filter-to">Hasta (hora local)</label>
+              <input id="filter-to" name="to" type="datetime-local" />
+            </div>
+            <fieldset class="field field-inline">
+              <legend>Código</legend>
+              <label class="check"><input type="checkbox" name="code" value="4624" checked /> 4624 · éxito</label>
+              <label class="check"><input type="checkbox" name="code" value="4625" checked /> 4625 · fallo</label>
+            </fieldset>
+            <div class="field">
+              <label for="filter-outcome">Resultado</label>
+              <select id="filter-outcome" name="outcome">
+                <option value="">Todos</option>
+                <option value="success">Success</option>
+                <option value="failure">Failure</option>
+                <option value="unknown">Unknown</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="filter-account">Cuenta</label>
+              <input id="filter-account" name="account" type="text" placeholder="p. ej. j.doe" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="filter-ip">IP origen</label>
+              <input id="filter-ip" name="source_ip" type="text" placeholder="203.0.113.45" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="filter-generation">Generación</label>
+              <input id="filter-generation" name="generation" type="text" placeholder="demo-…" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="filter-limit">Por página</label>
+              <select id="filter-limit" name="limit">
+                <option value="25">25</option>
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+                <option value="200">200</option>
+              </select>
+            </div>
+            <div class="filter-actions">
+              <button class="btn btn-primary" type="submit">Buscar</button>
+              <button id="reset-filters" class="btn" type="button">Limpiar</button>
+            </div>
+          </form>
+
+          <div class="panel table-panel">
+            <div class="table-toolbar">
+              <p id="events-summary" class="meta" aria-live="polite">Sin consultar</p>
+              <div class="toolbar-actions">
+                <button id="export-csv" class="btn btn-ghost" type="button" disabled>Exportar CSV</button>
+                <button id="export-json" class="btn btn-ghost" type="button" disabled>Exportar JSON</button>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table events-table">
+                <thead>
+                  <tr>
+                    <th>Recibido (UTC)</th>
+                    <th>Ocurrió (UTC)</th>
+                    <th>Código</th>
+                    <th>Resultado</th>
+                    <th>Cuenta</th>
+                    <th>IP origen</th>
+                    <th>Logon</th>
+                    <th>Host</th>
+                    <th>Registro</th>
+                  </tr>
+                </thead>
+                <tbody id="events-body"></tbody>
+              </table>
+            </div>
+            <p id="events-empty" class="empty" hidden>No hay eventos con estos filtros.</p>
+            <p id="events-loading" class="empty" hidden>Cargando…</p>
+            <div id="events-more" class="more-row" hidden>
+              <button id="load-more" class="btn btn-primary" type="button">Cargar más</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <dialog id="detail-dialog" class="detail-dialog" aria-labelledby="detail-title">
+      <div class="detail-head">
+        <div>
+          <p class="eyebrow">Evidencia</p>
+          <h2 id="detail-title">Detalle del evento</h2>
+        </div>
+        <button id="detail-close" class="btn" type="button">Cerrar</button>
+      </div>
+      <p id="detail-message" class="banner" role="status" hidden></p>
+      <div id="detail-summary" class="detail-grid"></div>
+      <section class="detail-section">
+        <h3>Evidencia normalizada</h3>
+        <pre id="detail-normalized" class="code-block"></pre>
+      </section>
+      <section class="detail-section">
+        <h3>XML original</h3>
+        <pre id="detail-raw" class="code-block"></pre>
+      </section>
+    </dialog>
+
+    <footer class="footer">
+      Sentinel · escucha solo en loopback · el token se guarda en <code>sessionStorage</code> y nunca se envía en URLs.
+    </footer>
+  </body>
+</html>
