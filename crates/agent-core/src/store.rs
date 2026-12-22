@@ -10,6 +10,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use rusqlite::{params, Connection, OptionalExtension};
 use sentinel_protocol::NormalizedEvent;
+use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
 use crate::error::StoreError;
@@ -32,6 +33,7 @@ CREATE TABLE IF NOT EXISTS fact (
     generation TEXT NOT NULL,
     record_id TEXT NOT NULL,
     event_id TEXT NOT NULL,
+    host TEXT,
     occurred_at TEXT NOT NULL,
     received_at TEXT NOT NULL,
     code TEXT NOT NULL,
@@ -45,6 +47,7 @@ CREATE TABLE IF NOT EXISTS fact (
 );
 CREATE INDEX IF NOT EXISTS fact_received_idx ON fact (received_at, generation, record_id);
 CREATE INDEX IF NOT EXISTS fact_code_idx ON fact (code, outcome, occurred_at);
+CREATE INDEX IF NOT EXISTS fact_occurred_idx ON fact (occurred_at);
 
 CREATE TABLE IF NOT EXISTS raw_event (
     generation TEXT NOT NULL,
@@ -95,7 +98,7 @@ pub enum Admission {
     Conflict,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceState {
     pub source: String,
     pub generation: String,
@@ -105,7 +108,7 @@ pub struct SourceState {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gap {
     pub id: i64,
     pub observed_at: DateTime<Utc>,
@@ -117,7 +120,7 @@ pub struct Gap {
     pub recovered_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Health {
     pub source: String,
     pub generation: String,
@@ -136,7 +139,7 @@ pub struct RetentionReport {
 }
 
 pub struct Store {
-    connection: Connection,
+    pub(crate) connection: Connection,
 }
 
 impl Store {
@@ -159,6 +162,7 @@ impl Store {
             connection.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")?;
         }
         connection.execute_batch(SCHEMA)?;
+        ensure_host_column(&connection)?;
         Ok(Self { connection })
     }
 
@@ -203,13 +207,14 @@ impl Store {
         let received = format_time(received_at);
         transaction.execute(
             "INSERT INTO fact (
-                generation, record_id, event_id, occurred_at, received_at,
+                generation, record_id, event_id, host, occurred_at, received_at,
                 code, outcome, account, account_id, logon_type, source_ip, digest
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 generation,
                 record_id,
                 event.event.id.to_string(),
+                event.host.name,
                 format_time(event.timestamp),
                 received,
                 event.event.code,
@@ -484,6 +489,18 @@ impl Store {
     }
 }
 
+/// Older databases created before `host` was added get the column in place.
+fn ensure_host_column(connection: &Connection) -> Result<(), StoreError> {
+    let mut statement = connection.prepare("PRAGMA table_info(fact)")?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !columns.iter().any(|name| name == "host") {
+        connection.execute_batch("ALTER TABLE fact ADD COLUMN host TEXT;")?;
+    }
+    Ok(())
+}
+
 fn outcome_name(event: &NormalizedEvent) -> &'static str {
     match event.event.outcome {
         sentinel_protocol::Outcome::Success => "success",
@@ -497,13 +514,13 @@ fn digest(event: &NormalizedEvent) -> Result<String, StoreError> {
     Ok(format!("{:x}", sha2::Sha256::digest(&canonical)))
 }
 
-fn format_time(value: DateTime<Utc>) -> String {
+pub(crate) fn format_time(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// Row mappers must return `rusqlite::Error`, so map parse failures into the
 /// conversion failure variant instead of the crate-level error.
-fn parse_row_time(value: &str) -> Result<DateTime<Utc>, rusqlite::Error> {
+pub(crate) fn parse_row_time(value: &str) -> Result<DateTime<Utc>, rusqlite::Error> {
     DateTime::parse_from_rfc3339(value)
         .map(|moment| moment.with_timezone(&Utc))
         .map_err(|error| {

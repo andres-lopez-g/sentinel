@@ -5,9 +5,11 @@
 //! one transaction so a crash cannot create an unacknowledged gap.
 
 mod error;
+mod query;
 mod store;
 
 pub use error::StoreError;
+pub use query::{EventCursor, EventDetail, EventPage, EventQuery, EventSummary};
 pub use store::{
     Admission, Gap, Health, RetentionReport, SourceState, Store, FACT_RETENTION_DAYS,
     RAW_RETENTION_DAYS,
