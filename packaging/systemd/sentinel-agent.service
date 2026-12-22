@@ -1,0 +1,63 @@
+[Unit]
+Description=Sentinel Linux journal collector (OpenSSH authentication events)
+After=local-fs.target systemd-journald.socket
+Wants=systemd-journald.socket
+
+[Service]
+Type=simple
+# The collector polls the journal and commits each record in its own SQLite
+# transaction. It is a foreground process, so Type=simple is sufficient.
+ExecStart=/usr/local/bin/sentinel-agent --database /var/lib/sentinel/sentinel.db --generation local-1 --timeout-ms 1000
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+
+# Unprivileged, dedicated service account. Reading the journal does not require
+# root: membership in systemd-journal grants read access to journal files and
+# the journald sockets on current systemd distributions.
+User=sentinel
+Group=sentinel
+SupplementaryGroups=systemd-journal
+
+# StateDirectory creates /var/lib/sentinel owned by sentinel:sentinel. With
+# ProtectSystem=strict it is implicitly writable, which is where SQLite keeps
+# sentinel.db plus its -wal/-shm sidecar files. No other host path is writable.
+StateDirectory=sentinel
+StateDirectoryMode=0700
+UMask=0077
+
+# Hardening. journalctl is spawned as a child process; it reads journal files
+# from /var/log/journal (or /run/log/journal) and may talk to the systemd
+# journal socket under /run/systemd/journal. None of these directories are
+# hidden or made read-only by the options below:
+#   - ProtectSystem=strict only makes /usr, /boot, /etc and /var read-only;
+#     /run/systemd/journal remains readable/reachable and StateDirectory is
+#     added to the writable paths automatically.
+#   - ProtectHome=yes hides /home, /root and /run/user, unused by the service.
+#   - AF_UNIX is kept in RestrictAddressFamilies so journalctl can reach the
+#     journald sockets; the collector opens no network sockets itself.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
