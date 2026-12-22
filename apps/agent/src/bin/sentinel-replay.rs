@@ -1,0 +1,372 @@
+//! Synthetic replay tool for local demos and analyst-explorer development.
+//!
+//! Usage:
+//!   sentinel-replay --database sentinel.db --demo
+//!   sentinel-replay --database sentinel.db --generation lab-1 event1.xml event2.xml
+
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use sentinel_agent_core::{Admission, Store};
+use sentinel_protocol::parse_event_xml;
+
+const LOGON_SUCCESS_TEMPLATE: &str =
+    include_str!("../../../../crates/protocol/tests/fixtures/4624.xml");
+const LOGON_FAILURE_TEMPLATE: &str =
+    include_str!("../../../../crates/protocol/tests/fixtures/4625.xml");
+
+struct Options {
+    database: PathBuf,
+    generation: String,
+    demo: bool,
+    files: Vec<PathBuf>,
+}
+
+fn usage() {
+    eprintln!(
+        "usage: sentinel-replay --database FILE [--generation NAME] --demo | FILE.xml...\n\
+         \n\
+         --demo generates a fresh synthetic dataset (successful/failed logons and a\n\
+         failed-burst-then-success sequence) covering the last few hours."
+    );
+}
+
+fn options() -> Result<Options, String> {
+    let mut database = PathBuf::from("sentinel.db");
+    let mut generation: Option<String> = None;
+    let mut demo = false;
+    let mut files = Vec::new();
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--database" => {
+                let value = args.next().ok_or("--database needs a value")?;
+                database = PathBuf::from(value);
+            }
+            "--generation" => {
+                generation = Some(args.next().ok_or("--generation needs a value")?);
+            }
+            "--demo" => demo = true,
+            "--help" | "-h" => {
+                usage();
+                return Err("help".to_string());
+            }
+            other if other.starts_with("--") => return Err(format!("unknown option {other}")),
+            path => files.push(PathBuf::from(path)),
+        }
+    }
+    if !demo && files.is_empty() {
+        return Err("provide --demo or one or more XML files".to_string());
+    }
+    let generation =
+        generation.unwrap_or_else(|| format!("demo-{}", Utc::now().timestamp_millis()));
+    Ok(Options {
+        database,
+        generation,
+        demo,
+        files,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DemoOutcome {
+    Success,
+    Failure,
+}
+
+struct DemoEvent {
+    offset_minutes: i64,
+    outcome: DemoOutcome,
+    account: &'static str,
+    account_id: &'static str,
+    logon_type: &'static str,
+    ip: &'static str,
+}
+
+/// Deterministic scripted dataset relative to `now` so it is always inside
+/// the explorer's default time window. Includes a five-failure burst followed
+/// by a success for the same account/IP to exercise investigation workflows.
+fn demo_script() -> Vec<DemoEvent> {
+    let mut events = Vec::new();
+    let mut push = |offset: i64,
+                    outcome: DemoOutcome,
+                    account: &'static str,
+                    account_id: &'static str,
+                    logon_type: &'static str,
+                    ip: &'static str| {
+        events.push(DemoEvent {
+            offset_minutes: offset,
+            outcome,
+            account,
+            account_id,
+            logon_type,
+            ip,
+        });
+    };
+
+    // Normal background activity over the last ~10 hours.
+    let success_accounts = [
+        ("alice", "S-1-5-21-100-200-300-1001", "2", "192.0.2.14"),
+        ("svc-backup", "S-1-5-21-100-200-300-1003", "5", "-"),
+        ("admin", "S-1-5-21-100-200-300-500", "10", "198.51.100.7"),
+        ("usuario", "S-1-5-21-100-200-300-1004", "2", "192.0.2.15"),
+    ];
+    let mut minute = 600;
+    for (index, _) in (0..24).enumerate() {
+        let (account, sid, logon, ip) = success_accounts[index % success_accounts.len()];
+        push(minute, DemoOutcome::Success, account, sid, logon, ip);
+        minute -= 17 + (index as i64 % 7) * 3;
+    }
+
+    // Occasional isolated failures by other users.
+    push(232, DemoOutcome::Failure, "guest", "-", "3", "-");
+    push(
+        141,
+        DemoOutcome::Failure,
+        "usuario",
+        "S-1-5-21-100-200-300-1004",
+        "10",
+        "203.0.113.9",
+    );
+
+    // Attack-like sequence: five failures then a success from one IP.
+    for step in 0..5 {
+        push(
+            62 - step * 2,
+            DemoOutcome::Failure,
+            "j.doe",
+            "S-1-5-21-100-200-300-1002",
+            "3",
+            "203.0.113.45",
+        );
+    }
+    push(
+        49,
+        DemoOutcome::Success,
+        "j.doe",
+        "S-1-5-21-100-200-300-1002",
+        "3",
+        "203.0.113.45",
+    );
+
+    // A recent normal interactive logon.
+    push(
+        5,
+        DemoOutcome::Success,
+        "alice",
+        "S-1-5-21-100-200-300-1001",
+        "2",
+        "192.0.2.14",
+    );
+    events.sort_by_key(|event| event.offset_minutes);
+    events
+}
+
+fn render_xml(
+    template: &str,
+    record_id: u64,
+    occurred: DateTime<Utc>,
+    event: &DemoEvent,
+) -> String {
+    let time = occurred.to_rfc3339_opts(SecondsFormat::Millis, true);
+    template
+        .replace(
+            "<EventRecordID>1729</EventRecordID>",
+            &format!("<EventRecordID>{record_id}</EventRecordID>"),
+        )
+        .replace(
+            "<EventRecordID>1730</EventRecordID>",
+            &format!("<EventRecordID>{record_id}</EventRecordID>"),
+        )
+        .replace("2026-01-10T15:04:05.123456700Z", &time)
+        .replace("2026-01-10T15:06:11.5000000Z", &time)
+        .replace("sample-user", event.account)
+        .replace("bad-user", event.account)
+        .replace("S-1-5-21-100-200-300-1001", event.account_id)
+        .replace("S-1-5-21-100-200-300-1002", event.account_id)
+        .replace(
+            "<Data Name=\"LogonType\">2</Data>",
+            &format!("<Data Name=\"LogonType\">{}</Data>", event.logon_type),
+        )
+        .replace(
+            "<Data Name=\"LogonType\">3</Data>",
+            &format!("<Data Name=\"LogonType\">{}</Data>", event.logon_type),
+        )
+        .replace("192.0.2.14", event.ip)
+        .replace(
+            "<Data Name=\"IpAddress\">-</Data>",
+            &format!("<Data Name=\"IpAddress\">{}</Data>", event.ip),
+        )
+}
+
+fn demo_events(now: DateTime<Utc>, generation: &str) -> Vec<(String, DateTime<Utc>)> {
+    demo_script()
+        .into_iter()
+        .enumerate()
+        .map(|(index, event)| {
+            let template = match event.outcome {
+                DemoOutcome::Success => LOGON_SUCCESS_TEMPLATE,
+                DemoOutcome::Failure => LOGON_FAILURE_TEMPLATE,
+            };
+            let record_id = 4000 + index as u64;
+            let occurred = now - Duration::minutes(event.offset_minutes);
+            let xml = render_xml(template, record_id, occurred, &event);
+            // Validate every generated record before handing it to the store.
+            parse_event_xml(&xml, generation).expect("demo fixture must parse");
+            let received = occurred + Duration::milliseconds(250 + index as i64);
+            (xml, received)
+        })
+        .collect()
+}
+
+fn main() -> ExitCode {
+    let options = match options() {
+        Ok(options) => options,
+        Err(message) => {
+            if message != "help" {
+                eprintln!("sentinel-replay: {message}");
+                usage();
+            }
+            return if message == "help" {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+    };
+    let mut store = match Store::open(&options.database) {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("cannot open {}: {error}", options.database.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut admitted = 0usize;
+    let mut duplicates = 0usize;
+    let mut conflicts = 0usize;
+    let mut failed = 0usize;
+
+    if options.demo {
+        let now = Utc::now();
+        for (xml, received) in demo_events(now, &options.generation) {
+            let event = match parse_event_xml(&xml, &options.generation) {
+                Ok(event) => event,
+                Err(error) => {
+                    eprintln!("cannot parse generated demo record: {error}");
+                    failed += 1;
+                    continue;
+                }
+            };
+            match store.admit(&event, &xml, received) {
+                Ok(Admission::Inserted) => admitted += 1,
+                Ok(Admission::Duplicate) => duplicates += 1,
+                Ok(Admission::Conflict) => conflicts += 1,
+                Err(error) => {
+                    eprintln!("cannot admit demo record: {error}");
+                    failed += 1;
+                }
+            }
+        }
+    } else {
+        for path in &options.files {
+            let xml = match fs::read_to_string(path) {
+                Ok(xml) => xml,
+                Err(error) => {
+                    eprintln!("cannot read {}: {error}", path.display());
+                    failed += 1;
+                    continue;
+                }
+            };
+            let event = match parse_event_xml(&xml, &options.generation) {
+                Ok(event) => event,
+                Err(error) => {
+                    eprintln!("cannot parse {}: {error}", path.display());
+                    failed += 1;
+                    continue;
+                }
+            };
+            match store.admit(&event, &xml, Utc::now()) {
+                Ok(Admission::Inserted) => admitted += 1,
+                Ok(Admission::Duplicate) => duplicates += 1,
+                Ok(Admission::Conflict) => conflicts += 1,
+                Err(error) => {
+                    eprintln!("cannot admit {}: {error}", path.display());
+                    failed += 1;
+                }
+            }
+        }
+    }
+
+    match store.health() {
+        Ok(health) => println!(
+            "generation={} admitted={} duplicates={} conflicts={} failed={} facts={} open_gaps={}",
+            health.generation,
+            admitted,
+            duplicates,
+            conflicts,
+            failed,
+            health.fact_count,
+            health.open_gaps
+        ),
+        Err(error) => eprintln!("cannot read health: {error}"),
+    }
+    if failed > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_dataset_parses_and_contains_investigation_sequence() {
+        let now = "2026-12-22T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let generated = demo_events(now, "demo-test");
+        assert!(generated.len() >= 30);
+
+        let mut events = Vec::new();
+        for (xml, received) in &generated {
+            let event = parse_event_xml(xml, "demo-test").unwrap();
+            assert!(*received <= now);
+            assert!(event.timestamp <= now);
+            events.push(event);
+        }
+
+        let jdoe: Vec<_> = events
+            .iter()
+            .filter(|event| event.user.name.as_deref() == Some("j.doe"))
+            .collect();
+        assert_eq!(jdoe.len(), 6);
+        let failures_before_success = jdoe
+            .iter()
+            .filter(|event| event.event.outcome == sentinel_protocol::Outcome::Failure)
+            .count();
+        assert_eq!(failures_before_success, 5);
+        assert!(jdoe
+            .iter()
+            .any(|event| event.event.outcome == sentinel_protocol::Outcome::Success));
+        assert!(jdoe.iter().all(
+            |event| event.source.ip.map(|ip| ip.to_string()).as_deref() == Some("203.0.113.45")
+        ));
+    }
+
+    #[test]
+    fn rendered_templates_keep_absent_ip_absent() {
+        let now = Utc::now();
+        let generated = demo_events(now, "demo-test");
+        let guest = generated
+            .iter()
+            .find(|(xml, _)| xml.contains(">guest<"))
+            .expect("guest failure in demo");
+        let event = parse_event_xml(&guest.0, "demo-test").unwrap();
+        assert_eq!(event.user.name.as_deref(), Some("guest"));
+        assert_eq!(event.source.ip, None);
+    }
+}
