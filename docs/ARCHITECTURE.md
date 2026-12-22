@@ -5,7 +5,7 @@ Deploy one native agent per machine and one modular Rust server backed by Postgr
 ```mermaid
 flowchart LR
   W[Windows Event Log] --> A[Windows service]
-  L[Linux journal - phase 2] --> B[Linux daemon]
+  L[Linux journal] --> B[Linux daemon]
   A -->|mTLS batches| I[Ingest listener]
   B -->|mTLS batches| I
   I --> D[(PostgreSQL)]
@@ -21,7 +21,7 @@ flowchart LR
 
 Use a pull subscription on a dedicated blocking thread, filter by provider/channel/code and render structured XML. Parse by field name and source version. Keep channel bookmarks and normalized records in the same local SQLite transaction. Generate an event UUID on first spooling. Per-source serialization prevents simultaneous readers from advancing one bookmark. On initial enrollment start at the current tail and record that coverage boundary. On stale bookmark start a new source generation at the oldest available record, report a gap and label possible source overlap. Native record numbers can restart after a clear. [Microsoft subscriptions](https://learn.microsoft.com/en-us/windows/win32/wes/subscribing-to-events) · [Bookmarks](https://learn.microsoft.com/en-us/windows/win32/wes/bookmarking-events)
 
-The Linux daemon will reuse spool, transport and health logic. Prefer journal cursors for the first SSH adapter. File tailing adds rotation and inode reuse cases. Add it for distributions without a suitable journal after testing those cases. Process snapshots and socket polling can miss short-lived activity. Compare audit records and optional Aya probes against a known event manifest before promising process or connection completeness. [systemd journal API](https://www.freedesktop.org/software/systemd/man/latest/sd-journal.html) · [Aya](https://aya-rs.dev/book/)
+The Linux collector reuses the same spool and health logic. The local-profile adapter implemented in `crates/linux-source` uses journal cursors for OpenSSH `sshd`/`sshd-session` messages; see [LINUX_COLLECTOR.md](LINUX_COLLECTOR.md). File tailing adds rotation and inode reuse cases and should only be added for distributions without a suitable journal after testing those cases. Process snapshots and socket polling can miss short-lived activity. Compare audit records and optional Aya probes against a known event manifest before promising process or connection completeness. [systemd journal API](https://www.freedesktop.org/software/systemd/man/latest/sd-journal.html) · [Aya](https://aya-rs.dev/book/)
 
 ## Ingestion and recovery
 

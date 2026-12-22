@@ -1,0 +1,98 @@
+# Linux journal collector
+
+This is the implemented Linux local-profile collector. It reads OpenSSH authentication messages from the systemd journal and writes the same normalized events and SQLite spool as the Windows collector.
+
+## Scope
+
+- Source: `journalctl --no-pager --output=json` filtered by `SYSLOG_IDENTIFIER` `sshd` and `sshd-session`.
+- Normalized source namespace: `linux.journal`; `sentinel.provider` keeps the journal identifier that emitted the line.
+- Event codes: `1001` for successful authentication (`Accepted ...`) and `1002` for failed authentication (`Failed ...`).
+- `sentinel.record_id` is the journal `__CURSOR`. It is an opaque string, so `source_state.last_record_id` stays `NULL` and the persisted bookmark lives in `source_state.bookmark_xml`.
+- The raw payload stored in `raw_event` is the original `journalctl -o json` line, and the normalized event JSON is stored in `fact.normalized_json`.
+
+The parser is pure and cross-platform so it builds and runs tests on the Windows CI runner too. `crates/linux-source` owns both the OpenSSH message mapping and the `journalctl` cursor wrapper.
+
+## Prerequisites
+
+- The host boots with systemd and OpenSSH logs to the journal (the default on current systemd distributions).
+- The collector identity can read the journal. Add the service user to the `systemd-journal` group (or grant an equivalent ACL) instead of running as root.
+- Verify the journal is readable in the service context first:
+
+```bash
+journalctl --no-pager -o json -n 1 --identifier=sshd --identifier=sshd-session
+```
+
+If `sshd` is inactive there will be no output and the collector simply starts at the current tail.
+
+## Run
+
+```bash
+# Continuously poll every second (default)
+sentinel-agent --database sentinel.db --generation local-1 --timeout-ms 1000
+
+# Process one batch and exit, useful for smoke tests and scheduling
+sentinel-agent --database sentinel.db --once
+```
+
+On Linux the binary selects the journal runner automatically; `--channel` is Windows-only. `--database`, `--generation` (default `local-1`) and `--timeout-ms` (default `1000`) are optional, and `--once` runs one poll cycle.
+
+## Cursor and recovery behavior
+
+- A new database starts at the current tail: the collector reads the last matching journal entry solely to record its `__CURSOR` and does not replay old history.
+- Each poll runs `journalctl --identifier=sshd --identifier=sshd-session --after-cursor=<cursor> --lines=200`.
+- Each admitted fact commits its own journal cursor as the bookmark in the same SQLite transaction, so a crash mid-batch cannot skip the rest of the batch.
+- On restart the stored cursor is validated with `journalctl --lines=0 --after-cursor=<cursor>`. If the journal rejects it (for example after journal rotation or vacuuming), the collector starts a new generation at the current tail and records a `stale_bookmark` gap with an unknown loss count.
+- Entries that are not authentication outcomes are ignored and do not create facts.
+
+## SSH mapping
+
+| OpenSSH message | Normalized event |
+| --- | --- |
+| `Accepted <method> for <user> from <ip> port <port> ssh2...` | Code `1001`, outcome `success`, user, source IP, logon type `3` (network). |
+| `Failed <method> for <user> from <ip> port <port> ssh2...` | Code `1002`, outcome `failure`, user, source IP, logon type `3`. |
+| `Failed <method> for invalid user <user> from <ip> port <port>...` | Code `1002`, outcome `failure`; `user.name` is the attempted account. |
+| `Invalid user ... from ...`, `Connection closed ...`, `Disconnected ...`, session open/close | Ignored; no fact is created. |
+
+An optional `sshd[pid]: ` or `sshd-session[pid]: ` prefix is stripped. Journal `MESSAGE` values emitted as byte arrays are decoded as UTF-8. Host, timestamp, identifier and cursor come from `_HOSTNAME` (falling back to `localhost`), `__REALTIME_TIMESTAMP` (seconds converted to an RFC 3339 UTC timestamp), `SYSLOG_IDENTIFIER` and `__CURSOR`.
+
+Example normalized failure:
+
+```json
+{
+  "schema_version": 1,
+  "@timestamp": "2026-12-22T19:16:39.155Z",
+  "event": {
+    "id": "17a9b2a8-866c-5144-ab3d-d3fe00e6dafe",
+    "kind": "event",
+    "category": ["authentication"],
+    "code": "1002",
+    "outcome": "failure"
+  },
+  "host": {"name": "edge-01", "os": {"type": "linux"}},
+  "user": {"name": "j.doe"},
+  "source": {"ip": "203.0.113.45", "logon_type": 3},
+  "sentinel": {
+    "source": "linux.journal",
+    "provider": "sshd",
+    "record_id": "s=demo;i=7003;b=demo",
+    "source_generation": "demo-1",
+    "parser_version": "1.0.0"
+  }
+}
+```
+
+## Synthetic Linux demo
+
+`sentinel-replay --linux-demo` builds 21 synthetic OpenSSH journal entries relative to the current time, runs them through the real Linux parser and admits them through the same store path:
+
+```bash
+cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --linux-demo
+```
+
+The dataset includes normal publickey/password logins and a five-failure burst followed by a successful login for `j.doe` from `203.0.113.45`. The explorer's code filter includes the `1001` and `1002` checkboxes.
+
+## Verification status and limits
+
+- Unit tests cover message parsing, `invalid user` handling, byte-array messages, deterministic UUIDs, malformed records, NDJSON parsing, fake-`journalctl` tail/resume behavior and stale cursor detection.
+- `sentinel-agent --once` was smoke-tested on CachyOS with a readable journal; `sshd` was inactive there, so the batch was empty.
+- Not covered yet: Linux service packaging, journal rotation/vacuum exercised on a live sshd host, non-systemd `auth.log` tailing, non-OpenSSH SSH daemons, journal read-permission failure reporting as a health gap, and silence/data-loss health rules for the Linux source.
