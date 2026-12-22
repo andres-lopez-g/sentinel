@@ -1,6 +1,6 @@
 [package]
 name = "sentinel-protocol"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 description = "Normalized event model, validation and source parsing for Sentinel"
 license.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
-# Linux alpha (`0.1.0-alpha.1`)
+# Linux alpha (`0.1.0-alpha.2`)
 
-This page defines the functional scope, prerequisites, verification evidence, security rules and known limits of the Linux single-host alpha. It builds on the local-only model in [LOCAL_PROFILE.md](LOCAL_PROFILE.md): one machine, one SQLite spool, one loopback interface and no central server. The release line is `0.1.0-alpha.1`; `/api/v1/health` reports the crate version compiled into the API binary (`0.1.0-alpha.1`).
+This page defines the functional scope, prerequisites, verification evidence, security rules and known limits of the Linux single-host alpha. It builds on the local-only model in [LOCAL_PROFILE.md](LOCAL_PROFILE.md): one machine, one SQLite spool, one loopback interface and no central server. The release line is `0.1.0-alpha.2`; `/api/v1/health` reports the crate version compiled into the API binary (`0.1.0-alpha.2`).
 
 ## Scope
 
@@ -228,7 +228,7 @@ The live run confirmed that `logger -t sshd` writes `SYSLOG_IDENTIFIER=sshd` to 
 
 ### Native Rune UI verification
 
-`apps/ui` is a separate Cargo workspace (`sentinel-ui 0.1.0-alpha.1`) pinned to Rune revision
+`apps/ui` is a separate Cargo workspace (`sentinel-ui 0.1.0-alpha.2`) pinned to Rune revision
 `7f40006c050642790dcbb3131b7b3709561e350b`. The following was executed on the same Linux host
 using `CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-rune-ui-app-target` for the UI workspace and
 `CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-rune-ui-target` for the root binaries:
@@ -239,7 +239,7 @@ cargo clippy --manifest-path apps/ui/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path apps/ui/Cargo.toml
 
 # CLI without opening a window or reading the token
-target/debug/sentinel-ui --version   # sentinel-ui 0.1.0-alpha.1
+target/debug/sentinel-ui --version   # sentinel-ui 0.1.0-alpha.2
 target/debug/sentinel-ui --list-scenes
 for scene in dashboard incident events event-detail suppressions degraded token connection-error; do
   target/debug/sentinel-ui --snap "/tmp/opencode/rune-ui-shots/${scene}-1440.png" --scene "$scene" --size 1440x900

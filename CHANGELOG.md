@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This is an early pre-release: interfaces, storage and operational guidance may
 change before `0.1.0`.
 
+## [0.1.0-alpha.2] - 2026-12-22
+
+### Changed
+
+- **Native Rune console (`sentinel-ui`) visual redesign**: the desktop console now uses a real
+  `rune-fx` liquid-glass compositor (`apps/ui/src/gfx.rs`) with frosted/refractive `LensParams`
+  panels, a decorative `FlutedGlassParams` band and divider, restrained chrome/gunmetal
+  `LiquidMetalParams` accents on the brand and active controls, and a cold desaturated
+  `MeshGradientParams` backdrop. The palette is cold slate/graphite with steel/ice accents and
+  muted semantic severity tones; text stays legible with fallback borders and bounded backdrop
+  copies. Reduced motion freezes the deterministic headless pose. The compositor renders all
+  eight demo scenes in tests and `--snap`; the embedded browser explorer remains available as a
+  fallback. See [Rune UI](docs/RUNE_UI.md) and [UI](docs/UI.md).
+
 ## [0.1.0-alpha.1] - 2026-12-22
 
 First functional Linux local-profile alpha. It is a single-host package, not a

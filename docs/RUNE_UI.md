@@ -14,7 +14,7 @@ same `/api/v1` routes with a bearer token.
 ## Scope and workspace decision
 
 - `apps/ui` is a **separate Cargo workspace** with its own `Cargo.toml` and `apps/ui/Cargo.lock`
-  (package `sentinel-ui`, version `0.1.0-alpha.1`, edition 2024). It is intentionally **not** a
+  (package `sentinel-ui`, version `0.1.0-alpha.2`, edition 2024). It is intentionally **not** a
   member of the root workspace so the existing Windows/Linux root CI does not compile Rune and the
   root `cargo test --workspace` is unaffected. `apps/ui/target/` is ignored by git.
 - Only the **native Linux** target is built and verified for this alpha. Rune supports other

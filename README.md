@@ -2,7 +2,7 @@
 
 Sentinel is a self-hosted security information and event management platform for Windows and Linux. The current release helps an analyst answer a concrete question: **which logons succeeded or failed, on which endpoint, and was collection healthy at the time?**
 
-**Status · Linux alpha `v0.1.0-alpha.1`.** This alpha is a functional single-host **Linux** local profile. Working today on Linux:
+**Status · Linux alpha `v0.1.0-alpha.2`.** This alpha is a functional single-host **Linux** local profile. Working today on Linux:
 
 - `crates/linux-source` — systemd journal collector adapter for OpenSSH `sshd`/`sshd-session` authentication events with cursor bookmarks, generation recovery and health/gap accounting (`1001` success, `1002` failure).
 - `crates/protocol` and `crates/detection` — v1 event model with Windows 4624/4625 XML parser and two versioned authentication rules (`auth_failure_burst_then_success`, `auth_failure_burst`) with explainable risk scoring.
@@ -85,7 +85,7 @@ cargo test --manifest-path apps/ui/Cargo.toml
 | [Roadmap](docs/ROADMAP.md) | Phase gates from collection to detection and release |
 | [Repository structure](docs/REPOSITORY_STRUCTURE.md) | Component boundaries and engineering standards |
 | [Local benchmark baseline](docs/BENCHMARKS.md) | Repro harness, measured Linux baseline and limits of local SQLite measurements |
-| [Changelog](CHANGELOG.md) | `0.1.0-alpha.1` changes, scope and known limitations |
+| [Changelog](CHANGELOG.md) | `0.1.0-alpha.2` changes, scope and known limitations |
 | [Testing strategy](docs/TESTING_STRATEGY.md) | Reproducible evidence and proposed performance budgets |
 
 See [contribution guidelines](CONTRIBUTING.md) and the [MIT license](LICENSE).

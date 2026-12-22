@@ -1,6 +1,6 @@
 [package]
 name = "sentinel-agent"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 description = "Local Windows collector service entry point for Sentinel"
 license.workspace = true
 edition.workspace = true
