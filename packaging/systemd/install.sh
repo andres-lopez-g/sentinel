@@ -13,6 +13,7 @@ START=0
 NO_SYSTEMD=0
 SKIP_USER=0
 BINARIES=(sentinel-agent sentinel-api sentinel-replay sentinel-backup sentinel-bench)
+UI_BINARY=sentinel-ui
 UNITS=(sentinel-agent.service sentinel-api.service)
 
 usage() {
@@ -32,8 +33,11 @@ Options:
   --skip-user      Do not create/adjust the sentinel service account (tests/staging)
   -h, --help       Print this help and exit
 
-The script looks for the five release binaries in ROOT/bin (tarball layout),
-then $CARGO_TARGET_DIR/release, then ROOT/target/release.
+The script looks for the five core release binaries (plus the optional native
+desktop UI binary sentinel-ui) in ROOT/bin (tarball layout), then
+$CARGO_TARGET_DIR/release, then ROOT/target/release. sentinel-ui is installed
+when present; a partial build without it prints a warning and installs the five
+service binaries. No systemd unit is installed for the desktop UI.
 
 It never creates, modifies or removes /var/lib/sentinel, sentinel.db or the
 API token file. systemd's StateDirectory=sentinel creates the state directory
@@ -102,6 +106,7 @@ fi
 
 find_bin_dir() {
     local candidate
+    local fallback=""
     local candidates=("$ROOT_DIR/bin")
     if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
         candidates+=("$CARGO_TARGET_DIR/release")
@@ -116,10 +121,19 @@ find_bin_dir() {
             fi
         done
         if ((complete == 1)); then
-            printf '%s\n' "$candidate"
-            return 0
+            if [[ -f "$candidate/$UI_BINARY" && -x "$candidate/$UI_BINARY" ]]; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+            if [[ -z "$fallback" ]]; then
+                fallback="$candidate"
+            fi
         fi
     done
+    if [[ -n "$fallback" ]]; then
+        printf '%s\n' "$fallback"
+        return 0
+    fi
     return 1
 }
 
@@ -163,7 +177,15 @@ for binary in "${BINARIES[@]}"; do
         die "cannot install $BIN_DIR/$binary; run with sudo or choose a writable --prefix/--bin-dir"
     fi
 done
-info "installed ${#BINARIES[@]} binaries into $BIN_DIR"
+if [[ -f "$SOURCE_BIN_DIR/$UI_BINARY" && -x "$SOURCE_BIN_DIR/$UI_BINARY" ]]; then
+    if ! install -m 0755 "$SOURCE_BIN_DIR/$UI_BINARY" "$BIN_DIR/$UI_BINARY" 2>/dev/null; then
+        die "cannot install $BIN_DIR/$UI_BINARY; run with sudo or choose a writable --prefix/--bin-dir"
+    fi
+    info "installed ${#BINARIES[@]} service binaries and $UI_BINARY into $BIN_DIR"
+else
+    warn "$UI_BINARY not found in $SOURCE_BIN_DIR; skipping the native desktop UI (use a full release tarball or build apps/ui)"
+    info "installed ${#BINARIES[@]} service binaries into $BIN_DIR"
+fi
 
 systemd_running() {
     [[ -d /run/systemd/system ]]

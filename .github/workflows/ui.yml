@@ -1,0 +1,36 @@
+name: Rune UI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  ui-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Rune Linux runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers
+
+      - name: Formatting
+        run: cargo fmt --manifest-path apps/ui/Cargo.toml -- --check
+
+      - name: Lint
+        run: cargo clippy --manifest-path apps/ui/Cargo.toml --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --manifest-path apps/ui/Cargo.toml --locked
+
+      - name: Headless scene smoke
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path apps/ui/Cargo.toml --locked
+          shots="$(mktemp -d)"
+          apps/ui/target/debug/sentinel-ui --list-scenes | grep -qx dashboard
+          apps/ui/target/debug/sentinel-ui --snap "$shots/dashboard.png" --scene dashboard --size 1440x900
+          test -s "$shots/dashboard.png"
