@@ -592,6 +592,44 @@ mod tests {
     }
 
     #[test]
+    fn linux_demo_dataset_creates_one_incident_with_complete_evidence() {
+        let now = "2026-12-22T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "sentinel-replay-linux-demo-{}-{}.db",
+            std::process::id(),
+            now.timestamp_millis()
+        ));
+        let mut store = Store::open(&path).unwrap();
+        for (entry, received) in linux_demo_entries(now, "linux-demo-test") {
+            let raw = serde_json::to_string(&entry).unwrap();
+            let event = normalize_journal_entry(&entry, "linux-demo-test")
+                .unwrap()
+                .unwrap();
+            store.admit(&event, &raw, received).unwrap();
+        }
+        let incidents = store.incidents(10).unwrap();
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].host, "edge-01");
+        assert_eq!(incidents[0].account, "j.doe");
+        let alert = store.alerts(None, 10).unwrap()[0].clone();
+        assert_eq!(alert.rule_id, "auth_failure_burst_then_success");
+        assert_eq!(alert.matched_count, 5);
+        assert_eq!(alert.trigger_generation, "linux-demo-test");
+        let detail = store.incident_detail(incidents[0].id).unwrap().unwrap();
+        assert_eq!(detail.alerts[0].evidence.len(), 6);
+        assert!(detail.alerts[0]
+            .evidence
+            .iter()
+            .any(|link| link.role == "trigger" && link.record_id.starts_with("s=demo;i=")));
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let mut file = path.clone().into_os_string();
+            file.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(file));
+        }
+    }
+
+    #[test]
     fn rendered_templates_keep_absent_ip_absent() {
         let now = Utc::now();
         let generated = demo_events(now, "demo-test");

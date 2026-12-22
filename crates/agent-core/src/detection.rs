@@ -158,6 +158,7 @@ pub struct Suppression {
 
 /// Evaluate newly admitted events. Success logons trigger a match; failure
 /// logons re-evaluate later successes in their window for out-of-order arrival.
+/// Windows `4624`/`4625` and Linux SSH `1001`/`1002` share the same rule.
 pub(crate) fn evaluate_event(
     transaction: &Transaction<'_>,
     event: &NormalizedEvent,
@@ -167,8 +168,10 @@ pub(crate) fn evaluate_event(
         return Ok(());
     };
     match (event.event.code.as_str(), event.event.outcome) {
-        ("4624", Outcome::Success) => evaluate_success(transaction, &observation, received_at),
-        ("4625", Outcome::Failure) => {
+        ("4624" | "1001", Outcome::Success) => {
+            evaluate_success(transaction, &observation, received_at)
+        }
+        ("4625" | "1002", Outcome::Failure) => {
             let horizon = observation.occurred_at
                 + Duration::minutes(BURST_WINDOW_MINUTES + FOLLOWUP_WINDOW_MINUTES);
             let successes = load_successes(transaction, &observation, horizon)?;
@@ -207,7 +210,7 @@ fn load_successes(
         "SELECT generation, record_id, host, account, source_ip, occurred_at
          FROM fact
          WHERE host = ?1 AND account = ?2 COLLATE NOCASE AND source_ip = ?3
-           AND code = '4624' AND outcome = 'success'
+           AND code IN ('4624', '1001') AND outcome = 'success'
            AND occurred_at >= ?4 AND occurred_at <= ?5
          ORDER BY occurred_at ASC, generation ASC, CAST(record_id AS INTEGER) ASC",
     )?;
@@ -233,7 +236,7 @@ fn load_failures(
         "SELECT generation, record_id, host, account, source_ip, occurred_at
          FROM fact
          WHERE host = ?1 AND account = ?2 COLLATE NOCASE AND source_ip = ?3
-           AND code = '4625' AND outcome = 'failure'
+           AND code IN ('4625', '1002') AND outcome = 'failure'
            AND occurred_at >= ?4 AND occurred_at <= ?5
          ORDER BY occurred_at ASC, generation ASC, CAST(record_id AS INTEGER) ASC",
     )?;
