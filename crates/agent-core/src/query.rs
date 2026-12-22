@@ -203,9 +203,22 @@ impl Store {
             return Ok(None);
         };
         let raw_xml = self.raw_event(generation, record_id)?;
-        let normalized = raw_xml
+        let normalized_json: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT normalized_json FROM fact WHERE generation = ?1 AND record_id = ?2",
+                rusqlite::params![generation, record_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let normalized = normalized_json
             .as_deref()
-            .and_then(|xml| parse_event_xml(xml, generation).ok());
+            .and_then(|json| serde_json::from_str::<NormalizedEvent>(json).ok())
+            .or_else(|| {
+                raw_xml
+                    .as_deref()
+                    .and_then(|xml| parse_event_xml(xml, generation).ok())
+            });
         Ok(Some(EventDetail {
             raw_expired: raw_xml.is_none(),
             summary,

@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS fact (
     logon_type INTEGER,
     source_ip TEXT,
     digest TEXT NOT NULL,
+    normalized_json TEXT,
     PRIMARY KEY (generation, record_id)
 );
 CREATE INDEX IF NOT EXISTS fact_received_idx ON fact (received_at, generation, record_id);
@@ -162,7 +163,7 @@ impl Store {
             connection.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")?;
         }
         connection.execute_batch(SCHEMA)?;
-        ensure_host_column(&connection)?;
+        ensure_fact_columns(&connection)?;
         Ok(Self { connection })
     }
 
@@ -188,6 +189,7 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let (generation, record_id) = event.local_key();
         let digest = digest(event)?;
+        let normalized_json = serde_json::to_string(event)?;
 
         let existing: Option<String> = transaction
             .query_row(
@@ -208,8 +210,9 @@ impl Store {
         transaction.execute(
             "INSERT INTO fact (
                 generation, record_id, event_id, host, occurred_at, received_at,
-                code, outcome, account, account_id, logon_type, source_ip, digest
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                code, outcome, account, account_id, logon_type, source_ip, digest,
+                normalized_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 generation,
                 record_id,
@@ -224,6 +227,7 @@ impl Store {
                 event.source.logon_type.map(|value| value.code()),
                 event.source.ip.map(|value| value.to_string()),
                 digest,
+                normalized_json,
             ],
         )?;
         transaction.execute(
@@ -489,14 +493,17 @@ impl Store {
     }
 }
 
-/// Older databases created before `host` was added get the column in place.
-fn ensure_host_column(connection: &Connection) -> Result<(), StoreError> {
+/// Older databases created before a fact column existed get it in place.
+fn ensure_fact_columns(connection: &Connection) -> Result<(), StoreError> {
     let mut statement = connection.prepare("PRAGMA table_info(fact)")?;
     let columns = statement
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<Result<Vec<_>, _>>()?;
     if !columns.iter().any(|name| name == "host") {
         connection.execute_batch("ALTER TABLE fact ADD COLUMN host TEXT;")?;
+    }
+    if !columns.iter().any(|name| name == "normalized_json") {
+        connection.execute_batch("ALTER TABLE fact ADD COLUMN normalized_json TEXT;")?;
     }
     Ok(())
 }

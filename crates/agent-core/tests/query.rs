@@ -245,6 +245,9 @@ fn detail_keeps_fact_after_raw_expiry() {
     let expired = store.event_detail("lab-1", "10").unwrap().unwrap();
     assert!(expired.raw_expired);
     assert!(expired.raw_xml.is_none());
-    assert!(expired.normalized.is_none());
+    assert_eq!(
+        expired.normalized.unwrap().user.name.as_deref(),
+        Some("alice")
+    );
     assert_eq!(expired.summary.record_id, "10");
 }

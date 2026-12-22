@@ -229,3 +229,42 @@ fn bookmark_is_persisted_with_the_admitted_record() {
         .unwrap();
     assert_eq!(store.bookmark().unwrap(), None);
 }
+
+#[test]
+fn opening_an_older_database_adds_fact_columns() {
+    let db = TempDb::new();
+    {
+        let connection = rusqlite::Connection::open(&db.path).unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE fact (
+                     generation TEXT NOT NULL,
+                     record_id TEXT NOT NULL,
+                     event_id TEXT NOT NULL,
+                     occurred_at TEXT NOT NULL,
+                     received_at TEXT NOT NULL,
+                     code TEXT NOT NULL,
+                     outcome TEXT NOT NULL,
+                     account TEXT,
+                     account_id TEXT,
+                     logon_type INTEGER,
+                     source_ip TEXT,
+                     digest TEXT NOT NULL,
+                     PRIMARY KEY (generation, record_id)
+                 );",
+            )
+            .unwrap();
+    }
+    let mut store = Store::open(&db.path).unwrap();
+    let received = "2026-01-10T15:04:06Z".parse::<DateTime<Utc>>().unwrap();
+    let (event, xml) = event_at(received, "1729");
+    store.admit(&event, &xml, received).unwrap();
+
+    let detail = store.event_detail("lab-1", "1729").unwrap().unwrap();
+    assert_eq!(detail.summary.host.as_deref(), Some("lab-win-01"));
+    assert_eq!(
+        detail.normalized.unwrap().user.name.as_deref(),
+        Some("sample-user")
+    );
+}
