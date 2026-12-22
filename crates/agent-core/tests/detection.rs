@@ -1151,7 +1151,7 @@ fn linux_sustained_failure_burst_creates_alert_and_incident() {
     let db = TempDb::new();
     let mut store = Store::open(&db.path).unwrap();
     let base = at("2026-12-22T12:00:00Z");
-    for offset in 1..=10u64 {
+    for offset in 1..=12u64 {
         let occurred = base + Duration::seconds((offset * 15) as i64);
         let record_id = format!("s=demo;i={};b=demo", 100 + offset);
         admit_linux(
@@ -1172,16 +1172,25 @@ fn linux_sustained_failure_burst_creates_alert_and_incident() {
     assert_eq!(incidents[0].host, "edge-01");
     assert_eq!(incidents[0].severity, RiskLevel::High);
     assert_eq!(incidents[0].risk_score, 65);
+    assert_eq!(incidents[0].alert_count, 1);
     let alerts = store.alerts(None, 50).unwrap();
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].rule_id, "auth_failure_burst");
     assert_eq!(alerts[0].trigger_generation, "linux-1");
+    // The original 10th failure stays the trigger after #111 and #112 expand
+    // the same alert.
     assert_eq!(alerts[0].trigger_record_id, "s=demo;i=110;b=demo");
-    assert_eq!(alerts[0].matched_count, 10);
+    assert_eq!(alerts[0].matched_count, 12);
     assert_eq!(alerts[0].risk_level, RiskLevel::High);
+    assert_eq!(alerts[0].window_start, base + Duration::seconds(15));
+    assert_eq!(alerts[0].window_end, base + Duration::seconds(180));
     let detail = store.incident_detail(incidents[0].id).unwrap().unwrap();
-    assert_eq!(detail.alerts[0].evidence.len(), 10);
+    assert_eq!(detail.alerts[0].evidence.len(), 12);
     assert_eq!(detail.alerts[0].evidence[0].role, "trigger");
+    assert_eq!(
+        detail.alerts[0].evidence[0].record_id,
+        "s=demo;i=110;b=demo"
+    );
     assert!(detail.alerts[0].evidence[1..]
         .iter()
         .all(|link| link.role == "failure"));
@@ -1207,7 +1216,7 @@ fn sustained_failure_burst_suppression_is_scoped_and_audited() {
         .unwrap();
     let audit_before = store.audit_count().unwrap();
 
-    for offset in 1..=10u64 {
+    for offset in 1..=12u64 {
         let occurred = now + Duration::seconds((offset * 20) as i64);
         admit(
             &mut store,
@@ -1226,14 +1235,14 @@ fn sustained_failure_burst_suppression_is_scoped_and_audited() {
     assert!(store.audit_count().unwrap() > audit_before);
 
     assert!(store
-        .revoke_suppression(suppression.id, now + Duration::seconds(201))
+        .revoke_suppression(suppression.id, now + Duration::seconds(241))
         .unwrap());
-    let occurred = now + Duration::seconds(210);
+    let occurred = now + Duration::seconds(250);
     admit(
         &mut store,
         "lab-1",
         false,
-        "611",
+        "613",
         occurred,
         occurred + Duration::seconds(1),
         "j.doe",
@@ -1243,7 +1252,7 @@ fn sustained_failure_burst_suppression_is_scoped_and_audited() {
     let alerts = store.alerts(None, 50).unwrap();
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].rule_id, "auth_failure_burst");
-    assert_eq!(alerts[0].matched_count, 11);
+    assert_eq!(alerts[0].matched_count, 13);
 }
 
 #[test]
@@ -1385,8 +1394,10 @@ fn late_failure_re_evaluates_later_trigger_and_expands_existing_evidence() {
     assert_eq!(alerts[0].created_at, base + Duration::seconds(250));
 
     // Another earlier late failure expands trigger #10's existing alert
-    // without duplicating its alert or timeline entry, and also promotes
-    // trigger #9 once its window now holds ten failures.
+    // without duplicating its alert or timeline entry. Trigger #9 is
+    // re-evaluated too, but it aggregates into the same overlapping alert
+    // instead of creating a second one, and trigger #10 keeps the sole
+    // `trigger` role.
     admit(
         &mut store,
         "lab-1",
@@ -1399,29 +1410,31 @@ fn late_failure_re_evaluates_later_trigger_and_expands_existing_evidence() {
         "lab-win-01",
     );
     let alerts = store.alerts(None, 50).unwrap();
-    assert_eq!(alerts.len(), 2);
-    let trigger_10 = alerts
-        .iter()
-        .find(|alert| alert.trigger_record_id == "10")
-        .unwrap();
+    assert_eq!(alerts.len(), 1);
+    let trigger_10 = &alerts[0];
+    assert_eq!(trigger_10.trigger_record_id, "10");
     assert_eq!(trigger_10.matched_count, 11);
-    let trigger_9 = alerts
-        .iter()
-        .find(|alert| alert.trigger_record_id == "9")
-        .unwrap();
-    assert_eq!(trigger_9.matched_count, 10);
-    assert_eq!(trigger_9.window_start, base);
+    assert_eq!(trigger_10.window_start, base);
+    assert_eq!(trigger_10.window_end, base + Duration::seconds(200));
 
     let incidents = store.incidents(50).unwrap();
     assert_eq!(incidents.len(), 1);
-    assert_eq!(incidents[0].alert_count, 2);
+    assert_eq!(incidents[0].alert_count, 1);
     let detail = store.incident_detail(incidents[0].id).unwrap().unwrap();
-    assert_eq!(detail.timeline.len(), 2);
+    assert_eq!(detail.timeline.len(), 1);
     let expanded = store
         .alert_detail(trigger_10.id)
         .unwrap()
         .expect("expanded alert");
     assert_eq!(expanded.evidence.len(), 11);
+    assert_eq!(
+        expanded
+            .evidence
+            .iter()
+            .filter(|item| item.role == "trigger")
+            .count(),
+        1
+    );
     assert_eq!(expanded.evidence[0].role, "trigger");
     assert_eq!(expanded.evidence[0].record_id, "10");
     let failure_ids: Vec<&str> = expanded.evidence[1..]
@@ -1432,4 +1445,148 @@ fn late_failure_re_evaluates_later_trigger_and_expands_existing_evidence() {
         failure_ids,
         ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
     );
+}
+
+fn admit_failure_run(
+    store: &mut Store,
+    base: DateTime<Utc>,
+    start_id: u64,
+    count: u64,
+    step_seconds: i64,
+) {
+    for offset in 1..=count {
+        let occurred = base + Duration::seconds((offset as i64) * step_seconds);
+        admit(
+            store,
+            "lab-1",
+            false,
+            &(start_id + offset).to_string(),
+            occurred,
+            occurred + Duration::seconds(1),
+            "j.doe",
+            "203.0.113.45",
+            "lab-win-01",
+        );
+    }
+}
+
+#[test]
+fn sustained_failure_burst_episode_aggregates_fifteen_failures_into_one_alert() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let base = at("2026-12-22T12:00:00Z");
+    admit_failure_run(&mut store, base, 100, 15, 20);
+
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 1);
+    let alert = &alerts[0];
+    assert_eq!(alert.rule_id, "auth_failure_burst");
+    assert_eq!(alert.fingerprint, "auth_failure_burst:v1.0.0:lab-1:110");
+    assert_eq!(alert.trigger_record_id, "110");
+    assert_eq!(alert.matched_count, 15);
+    assert_eq!(alert.risk_score, 65);
+    assert_eq!(alert.risk_level, RiskLevel::High);
+    assert_eq!(alert.window_start, base + Duration::seconds(20));
+    assert_eq!(alert.window_end, base + Duration::seconds(300));
+
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].alert_count, 1);
+    assert_eq!(incidents[0].revision, 1);
+    let detail = store.incident_detail(incidents[0].id).unwrap().unwrap();
+    assert_eq!(detail.alerts.len(), 1);
+    assert_eq!(detail.timeline.len(), 1);
+    assert_eq!(detail.timeline[0].kind, "alert");
+    assert_eq!(detail.timeline[0].alert_id, Some(alert.id));
+
+    let evidence = &detail.alerts[0].evidence;
+    assert_eq!(evidence.len(), 15);
+    assert_eq!(
+        evidence
+            .iter()
+            .filter(|item| item.role == "trigger")
+            .count(),
+        1
+    );
+    assert_eq!(evidence[0].role, "trigger");
+    assert_eq!(evidence[0].record_id, "110");
+    let failure_ids: Vec<&str> = evidence[1..]
+        .iter()
+        .map(|item| item.record_id.as_str())
+        .collect();
+    let expected: Vec<String> = (101..=109)
+        .chain(111..=115)
+        .map(|id| id.to_string())
+        .collect();
+    assert_eq!(failure_ids, expected);
+    assert!(evidence[1..].iter().all(|item| item.role == "failure"));
+
+    // Re-admitting a later record is a duplicate and does not change counts,
+    // evidence or timeline.
+    let duplicate = admit(
+        &mut store,
+        "lab-1",
+        false,
+        "115",
+        base + Duration::seconds(300),
+        base + Duration::seconds(301),
+        "j.doe",
+        "203.0.113.45",
+        "lab-win-01",
+    );
+    assert_eq!(duplicate, Admission::Duplicate);
+    assert_eq!(store.alerts(None, 50).unwrap().len(), 1);
+    let detail = store.incident_detail(incidents[0].id).unwrap().unwrap();
+    assert_eq!(detail.alerts[0].alert.matched_count, 15);
+    assert_eq!(detail.alerts[0].evidence.len(), 15);
+    assert_eq!(detail.timeline.len(), 1);
+}
+
+#[test]
+fn sustained_failure_burst_separate_episodes_group_into_one_incident_within_gap() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    admit_failure_run(&mut store, at("2026-12-22T12:00:00Z"), 100, 10, 20);
+    admit_failure_run(&mut store, at("2026-12-22T12:20:00Z"), 200, 10, 20);
+
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 2);
+    assert!(alerts
+        .iter()
+        .all(|alert| alert.rule_id == "auth_failure_burst"));
+    let first = alerts
+        .iter()
+        .find(|alert| alert.trigger_record_id == "110")
+        .unwrap();
+    let second = alerts
+        .iter()
+        .find(|alert| alert.trigger_record_id == "210")
+        .unwrap();
+    assert_eq!(first.matched_count, 10);
+    assert_eq!(first.window_start, at("2026-12-22T12:00:20Z"));
+    assert_eq!(first.window_end, at("2026-12-22T12:03:20Z"));
+    assert_eq!(second.matched_count, 10);
+    assert_eq!(second.window_start, at("2026-12-22T12:20:20Z"));
+    assert_eq!(second.window_end, at("2026-12-22T12:23:20Z"));
+    assert_eq!(first.incident_id, second.incident_id);
+
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].alert_count, 2);
+    assert_eq!(incidents[0].revision, 2);
+}
+
+#[test]
+fn sustained_failure_burst_separate_episodes_after_thirty_minutes_open_new_incident() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    admit_failure_run(&mut store, at("2026-12-22T12:00:00Z"), 100, 10, 20);
+    admit_failure_run(&mut store, at("2026-12-22T12:40:00Z"), 200, 10, 20);
+
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 2);
+    assert_ne!(alerts[0].incident_id, alerts[1].incident_id);
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 2);
+    assert!(incidents.iter().all(|incident| incident.alert_count == 1));
 }
