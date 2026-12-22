@@ -59,11 +59,15 @@ The single dark warm theme is intentional; there is no light-mode toggle. Gaps a
 ## Native Rune console (`sentinel-ui`)
 
 `sentinel-ui` (in `apps/ui`, a separate Cargo workspace) is the native Linux desktop counterpart for
-the alpha. It uses the same warm graphite + amber tokens and information hierarchy, consumes the
-same `/api/v1` routes with a bearer token held only in memory, and adds a connection/token gate,
-health band, gaps panel, incident triage, filtered events with cursor pagination and event detail,
-suppression create/revoke, 5-second auto-refresh, and deterministic headless demo scenes for
-`--snap`/`--tree`. It does not replace the embedded explorer: the browser UI remains available at
-`http://127.0.0.1:8787/`, including explicit event time-range filters and CSV/JSON export that are
-not present in the native console. See [RUNE_UI.md](RUNE_UI.md) for the full feature list, build
-and verification commands, and limitations.
+the alpha. It keeps the same information hierarchy and workflow but uses its own cold-slate
+**liquid-glass** visual layer built on `rune-fx` (ambient mesh gradient, frosted graphite
+`LensParams` panels and controls, fluted-glass accents, restrained chrome/gunmetal liquid metal,
+desaturated semantic tones and an ice-steel focus ring) instead of the embedded explorer's warm
+graphite + amber theme. It consumes the same `/api/v1` routes with a bearer token held only in
+memory, and adds a connection/token gate, health band, gaps panel, incident triage, filtered events
+with cursor pagination and event detail, suppression create/revoke, 5-second auto-refresh, and
+deterministic headless demo scenes for `--snap`/`--tree`. It does not replace the embedded explorer:
+the browser UI remains available at `http://127.0.0.1:8787/`, including explicit event time-range
+filters and CSV/JSON export that are not present in the native console. See
+[RUNE_UI.md](RUNE_UI.md) for the full feature list, design/effects, build and verification commands,
+and limitations.
