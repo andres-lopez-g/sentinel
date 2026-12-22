@@ -1,0 +1,11 @@
+[package]
+name = "sentinel-detection"
+version = "0.1.0"
+description = "Pure, versioned detection rules, matching and risk scoring for Sentinel"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
+serde = { version = "1.0", features = ["derive"] }

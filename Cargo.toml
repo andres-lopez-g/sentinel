@@ -3,6 +3,7 @@ members = [
     "apps/agent",
     "apps/api",
     "crates/agent-core",
+    "crates/detection",
     "crates/protocol",
     "crates/windows-source",
 ]
