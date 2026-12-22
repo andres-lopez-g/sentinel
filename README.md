@@ -9,11 +9,11 @@ Sentinel is a self-hosted security information and event management platform for
 - `crates/agent-core` — WAL SQLite spool, atomic bookmarks, source generations, gap accounting, retention, filtered keyset queries, alerts, incidents, evidence links, analyst notes/status history and suppressions.
 - `crates/windows-source` — Windows Event Log pull subscription and channel health (native Windows code is compiled in Windows CI).
 - `crates/linux-source` — systemd journal adapter for OpenSSH `sshd`/`sshd-session` authentication events with cursor bookmarks (`1001` success, `1002` failure).
-- `apps/agent` — Windows and Linux collector loops plus the cross-platform `sentinel-replay` demo/fixture tool (`--demo`, `--linux-demo`).
+- `apps/agent` — Windows and Linux collector loops plus the cross-platform `sentinel-replay` demo/fixture tool (`--demo`, `--linux-demo`) and `sentinel-backup` online snapshot helper.
 - `apps/api` + `apps/web` — loopback HTTP API with bearer-token auth, request IDs, detection/incident workflow and an embedded analyst explorer.
 - `packaging/systemd` — hardened systemd units for the Linux collector and loopback API.
 
-Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, live Linux service installation verification and live journal rotation/health verification, additional detection families and measured performance budgets. See [agent operations](docs/AGENT_OPERATIONS.md), [Linux collector](docs/LINUX_COLLECTOR.md), [systemd packaging](packaging/systemd/README.md), [loopback API](docs/LOOPBACK_API.md) and [detection rules](docs/DETECTION_RULES.md) for what the code does today.
+Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, live Linux service installation verification and live journal rotation/health verification, additional detection families and measured performance budgets. See [agent operations](docs/AGENT_OPERATIONS.md), [backup and restore](docs/BACKUP_RESTORE.md), [Linux collector](docs/LINUX_COLLECTOR.md), [systemd packaging](packaging/systemd/README.md), [loopback API](docs/LOOPBACK_API.md) and [detection rules](docs/DETECTION_RULES.md) for what the code does today.
 
 ## Quick start (synthetic demo)
 
@@ -25,6 +25,9 @@ cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --de
 # Or 21 synthetic OpenSSH journal events normalized by the Linux parser;
 # raises one critical incident for the same burst-then-success pattern
 cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --linux-demo
+
+# Write a consistent online snapshot while the collector/API may be running
+cargo run -p sentinel-agent --bin sentinel-backup -- --database sentinel.db --output sentinel-backup.db
 
 # Start the loopback API and embedded explorer; open the printed URL
 cargo run -p sentinel-api -- --database sentinel.db
@@ -46,6 +49,7 @@ python3 tools/check_docs.py
 | [Project vision](docs/PROJECT_VISION.md) | Audience, release scope and evidence for the portfolio |
 | [Local profile](docs/LOCAL_PROFILE.md) | Why the first release has one host and no server |
 | [Agent operations](docs/AGENT_OPERATIONS.md) | Current collector CLI, replay tool, identity and channel prerequisites |
+| [Backup and restore](docs/BACKUP_RESTORE.md) | Consistent WAL snapshots with `sentinel-backup`, verification, restore and retention |
 | [Linux collector](docs/LINUX_COLLECTOR.md) | OpenSSH journal mapping, cursor recovery and Linux run modes |
 | [Loopback API](docs/LOOPBACK_API.md) | Implemented local HTTP routes, explorer, auth and retention behavior |
 | [Detection rules](docs/DETECTION_RULES.md) | Implemented authentication rule, scoring, incidents, notes, suppressions and limits |
