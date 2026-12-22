@@ -437,6 +437,24 @@ impl Store {
             .map_err(Into::into)
     }
 
+    /// Ensure the singleton `source_state` row exists without touching any
+    /// existing state. Used by collectors that may need to record a gap before
+    /// the first fact or bookmark is admitted.
+    pub fn ensure_source_state(
+        &mut self,
+        source: &str,
+        generation: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO source_state (id, source, generation, last_record_id, bookmark_xml, updated_at)
+             VALUES (1, ?1, ?2, NULL, NULL, ?3)
+             ON CONFLICT(id) DO NOTHING",
+            params![source, generation, format_time(at)],
+        )?;
+        Ok(())
+    }
+
     /// Persisted channel bookmark, used to resume after a service restart.
     pub fn bookmark(&self) -> Result<Option<String>, StoreError> {
         Ok(self.source_state()?.and_then(|state| state.bookmark_xml))
