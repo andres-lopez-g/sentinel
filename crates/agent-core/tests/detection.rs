@@ -6,7 +6,11 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use sentinel_agent_core::{
     Admission, IncidentStatus, NewSuppression, RiskLevel, Store, StoreError,
 };
-use sentinel_protocol::parse_event_xml;
+use sentinel_protocol::model::HostOs;
+use sentinel_protocol::{
+    parse_event_xml, EventCategory, EventFields, EventKind, HostFields, LogonType, NormalizedEvent,
+    OsType, Outcome, SentinelFields, SourceFields, UserFields, PARSER_VERSION, SCHEMA_VERSION,
+};
 
 struct TempDb {
     path: PathBuf,
@@ -847,4 +851,132 @@ fn suppressions_are_recorded_scoped_expiring_and_audited() {
         "lab-win-01",
     );
     assert_eq!(store.alerts(None, 50).unwrap().len(), 2);
+}
+
+fn linux_event(
+    success: bool,
+    sequence: u64,
+    record_id: &str,
+    occurred: DateTime<Utc>,
+    user: &str,
+    ip: &str,
+    host: &str,
+) -> NormalizedEvent {
+    let outcome = if success {
+        Outcome::Success
+    } else {
+        Outcome::Failure
+    };
+    NormalizedEvent {
+        schema_version: SCHEMA_VERSION,
+        timestamp: occurred,
+        event: EventFields {
+            id: format!("00000000-0000-5000-8000-{sequence:012}")
+                .parse()
+                .unwrap(),
+            kind: EventKind::Event,
+            category: vec![EventCategory::Authentication],
+            code: if success { "1001" } else { "1002" }.to_string(),
+            outcome,
+        },
+        host: HostFields {
+            name: host.to_string(),
+            os: HostOs {
+                os_type: OsType::Linux,
+            },
+        },
+        user: UserFields {
+            name: Some(user.to_string()),
+            id: None,
+        },
+        source: SourceFields {
+            ip: Some(ip.parse().unwrap()),
+            logon_type: Some(LogonType::NETWORK),
+        },
+        sentinel: SentinelFields {
+            source: "linux.journal".to_string(),
+            provider: "sshd".to_string(),
+            record_id: record_id.to_string(),
+            source_generation: "linux-1".to_string(),
+            parser_version: PARSER_VERSION.to_string(),
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn admit_linux(
+    store: &mut Store,
+    success: bool,
+    sequence: u64,
+    record_id: &str,
+    occurred: DateTime<Utc>,
+    received: DateTime<Utc>,
+    user: &str,
+    ip: &str,
+    host: &str,
+) -> Admission {
+    let event = linux_event(success, sequence, record_id, occurred, user, ip, host);
+    let raw = serde_json::json!({
+        "__CURSOR": record_id,
+        "SYSLOG_IDENTIFIER": "sshd",
+        "MESSAGE": if success {
+            format!("Accepted password for {user} from {ip} port 40000 ssh2")
+        } else {
+            format!("Failed password for {user} from {ip} port 40000 ssh2")
+        }
+    })
+    .to_string();
+    store.admit(&event, &raw, received).unwrap()
+}
+
+#[test]
+fn linux_ssh_burst_creates_the_same_alert_and_incident() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let base = at("2026-12-22T12:00:00Z");
+    for offset in 1..=5 {
+        let occurred = base + Duration::minutes(offset);
+        admit_linux(
+            &mut store,
+            false,
+            100 + offset as u64,
+            &format!("s=demo;i={};b=demo", 100 + offset),
+            occurred,
+            occurred + Duration::seconds(1),
+            "j.doe",
+            "203.0.113.45",
+            "edge-01",
+        );
+    }
+    let success_time = base + Duration::minutes(10);
+    admit_linux(
+        &mut store,
+        true,
+        200,
+        "s=demo;i=200;b=demo",
+        success_time,
+        success_time + Duration::seconds(1),
+        "j.doe",
+        "203.0.113.45",
+        "edge-01",
+    );
+
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].host, "edge-01");
+    assert_eq!(incidents[0].account, "j.doe");
+    assert_eq!(incidents[0].severity, RiskLevel::Critical);
+    assert_eq!(incidents[0].risk_score, 85);
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].rule_id, "auth_failure_burst_then_success");
+    assert_eq!(alerts[0].trigger_generation, "linux-1");
+    assert_eq!(alerts[0].trigger_record_id, "s=demo;i=200;b=demo");
+    assert_eq!(alerts[0].matched_count, 5);
+    let detail = store.incident_detail(incidents[0].id).unwrap().unwrap();
+    assert_eq!(detail.alerts[0].evidence.len(), 6);
+    assert!(detail.alerts[0]
+        .evidence
+        .iter()
+        .any(|link| link.role == "trigger" && link.record_id == "s=demo;i=200;b=demo"));
 }

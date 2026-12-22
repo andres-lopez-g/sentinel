@@ -138,7 +138,7 @@ Allowed transitions are `open -> investigating -> resolved -> closed`; `resolved
 
 ### Event detail and retention
 
-Evidence detail returns the summary, the normalized v1 event parsed deterministically from the stored XML, the raw XML and `raw_expired`. Raw XML expires after 30 days by default while facts survive for 12 months; after expiry the detail endpoint keeps returning the summary with `raw_expired: true` and `normalized: null`.
+Evidence detail returns the summary, the normalized v1 event, the raw source payload and `raw_expired`. The normalized event is persisted in `fact.normalized_json` (Windows XML or Linux journal entries both normalize through their parser); rows migrated from older schemas with a null `normalized_json` fall back to parsing raw XML while it is retained. Raw payloads expire after 30 days by default while facts and their normalized JSON survive for 12 months; after expiry the detail endpoint keeps returning the summary and normalized event with `raw_expired: true` and `raw_xml: null`. The `raw_xml` field keeps its historical name but contains the original Windows XML or the original `journalctl -o json` line for Linux records.
 
 Example:
 
@@ -164,28 +164,33 @@ Example:
 }
 ```
 
-The example above shows the post-expiry shape. While raw XML is retained, `raw_expired` is `false`, `normalized` is the full normalized event object and `raw_xml` is the rendered Windows XML string.
+The example above is abbreviated and shows the post-expiry shape for a migrated row whose `normalized_json` is null. For newly admitted records `normalized` is the full normalized event object before and after raw expiry; while raw is retained, `raw_expired` is `false` and `raw_xml` is the rendered Windows XML or journal JSON line.
 
 ## Explorer features
 
 - Health cards and gap table refresh automatically every 5 seconds while the tab is visible; events refresh on demand and the incident list refreshes with the polling loop.
 - An incidents table shows severity, risk score, status, host, account and update time. Opening an incident shows its alerts, score components, evidence links (which open the linked event detail), and the append-only timeline. Analysts can append notes and apply guarded status transitions from the dialog.
-- Filters cover occurrence window, code, outcome, account, source IP, generation and page size. Results preserve filters and use keyset cursors for "Cargar más".
-- Row selection opens a native `<dialog>` with the normalized event and raw XML evidence; rows are keyboard accessible and updates are announced through `aria-live`.
+- Filters cover occurrence window, code (`4624`/`4625` for Windows, `1001`/`1002` for Linux SSH), outcome, account, source IP, generation and page size. Results preserve filters and use keyset cursors for "Cargar más".
+- Row selection opens a native `<dialog>` with the normalized event and raw payload evidence; rows are keyboard accessible and updates are announced through `aria-live`.
 - Current page can be exported as CSV or JSON in the browser.
 
 ## Synthetic replay tool
 
-`sentinel-replay` is cross-platform and writes through the same `Store::admit` path as the collector, including raw XML, facts and bookmark state. It is for demos and explorer development; it is not evidence that the Windows Event Log source works on a real host.
+`sentinel-replay` is cross-platform and writes through the same `Store::admit` path as the collector, including raw payloads, facts and bookmark state. It is for demos and explorer development; it is not evidence that either native source works on a real host.
 
 ```bash
 cargo run -p sentinel-agent --bin sentinel-replay -- \
   --database sentinel.db --generation lab-1 fixture-4624.xml fixture-4625.xml
+
+# Synthetic OpenSSH journal dataset for the Linux collector
+cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --linux-demo
 ```
+
+See [LINUX_COLLECTOR.md](LINUX_COLLECTOR.md) for the Linux source mapping and cursor behavior.
 
 ## Not covered yet
 
 - Clean Windows VM verification of service identity, Event Log permissions, channel rollover and performance budgets.
 - Windows ACL implementation for the token file (Unix `0600` is enforced).
 - Authentication beyond a local bearer token, TLS, or any non-loopback listening mode, and real per-analyst identities (the workflow `actor` is a caller-provided label).
-- Linux journal collection and additional detection families beyond the authentication rule.
+- Linux collector service packaging and live-journal rotation/health verification (see [LINUX_COLLECTOR.md](LINUX_COLLECTOR.md)) and additional detection families beyond the authentication rule.

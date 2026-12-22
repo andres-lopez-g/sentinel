@@ -69,4 +69,4 @@ Measure bytes per fact and per raw record against fixtures from at least two Win
 
 ## Non-goals
 
-Fleet search, cross-endpoint correlation, high availability, hosted tenancy, anomaly scoring, the evidence assistant and the Linux collector. Each needs its own review, and the Linux daemon keeps the same local model when it arrives.
+Fleet search, cross-endpoint correlation, high availability, hosted tenancy, anomaly scoring and the evidence assistant. The Linux collector follows the same local model through the journald/OpenSSH adapter documented in [LINUX_COLLECTOR.md](LINUX_COLLECTOR.md).
