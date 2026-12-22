@@ -212,6 +212,35 @@ fn gaps_record_a_lower_bound_and_a_recovery_time() {
 }
 
 #[test]
+fn resolving_one_gap_keeps_another_open_reason_as_degraded() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let at = "2026-01-10T15:04:06Z".parse::<DateTime<Utc>>().unwrap();
+    store
+        .ensure_source_state("linux.journal", "local-1", at)
+        .unwrap();
+    let first = store.record_gap("journal_silence", None, None, at).unwrap();
+    let second = store
+        .record_gap("journal_coverage_low", None, None, at)
+        .unwrap();
+    assert_eq!(
+        store.health().unwrap().degraded_reason.as_deref(),
+        Some("journal_coverage_low")
+    );
+
+    store.resolve_gap(second, at + Duration::seconds(1)).unwrap();
+    assert_eq!(
+        store.health().unwrap().degraded_reason.as_deref(),
+        Some("journal_silence")
+    );
+    assert_eq!(store.health().unwrap().open_gaps, 1);
+
+    store.resolve_gap(first, at + Duration::seconds(2)).unwrap();
+    assert_eq!(store.health().unwrap().degraded_reason, None);
+    assert_eq!(store.health().unwrap().open_gaps, 0);
+}
+
+#[test]
 fn retention_keeps_daily_counts_and_audits_deletion() {
     let db = TempDb::new();
     let mut store = Store::open(&db.path).unwrap();
