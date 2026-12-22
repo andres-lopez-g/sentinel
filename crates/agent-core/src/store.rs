@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use flate2::write::GzDecoder;
@@ -216,6 +216,7 @@ pub struct RetentionReport {
 
 pub struct Store {
     pub(crate) connection: Connection,
+    path: PathBuf,
 }
 
 impl Store {
@@ -239,7 +240,81 @@ impl Store {
         }
         connection.execute_batch(SCHEMA)?;
         ensure_fact_columns(&connection)?;
-        Ok(Self { connection })
+        let path = fs::canonicalize(path)?;
+        Ok(Self { connection, path })
+    }
+
+    /// Write a consistent snapshot of the open WAL database to `destination`
+    /// using SQLite's online backup API. The snapshot is safe to take while
+    /// the connection is active and uncommitted WAL frames are excluded.
+    ///
+    /// Missing parent directories are created. The destination must not
+    /// already exist and must not resolve to the open database file; both
+    /// cases fail instead of overwriting an existing backup or the source.
+    pub fn backup_to(&self, destination: &Path) -> Result<(), StoreError> {
+        if fs::symlink_metadata(destination).is_ok() {
+            let same = fs::canonicalize(destination)
+                .map(|path| path == self.path)
+                .unwrap_or(false);
+            if same {
+                return Err(StoreError::InvalidInput(format!(
+                    "backup destination {} is the open database",
+                    destination.display()
+                )));
+            }
+            return Err(StoreError::Conflict(format!(
+                "backup destination already exists: {}",
+                destination.display()
+            )));
+        }
+
+        let file_name = destination.file_name().ok_or_else(|| {
+            StoreError::InvalidInput(format!(
+                "invalid backup destination: {}",
+                destination.display()
+            ))
+        })?;
+        let parent = destination
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+        let candidate = fs::canonicalize(parent)?.join(file_name);
+        if candidate == self.path {
+            return Err(StoreError::InvalidInput(format!(
+                "backup destination {} is the open database",
+                destination.display()
+            )));
+        }
+
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(StoreError::Conflict(format!(
+                    "backup destination already exists: {}",
+                    destination.display()
+                )));
+            }
+            Err(error) => return Err(error.into()),
+        }
+
+        let result = (|| -> Result<(), StoreError> {
+            let mut target = Connection::open(destination)?;
+            target.busy_timeout(std::time::Duration::from_secs(5))?;
+            let backup = rusqlite::backup::Backup::new(&self.connection, &mut target)?;
+            backup.run_to_completion(128, std::time::Duration::from_millis(10), None)?;
+            drop(backup);
+            drop(target);
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(destination);
+        }
+        result
     }
 
     /// Store a normalized record and advance the channel bookmark atomically.
