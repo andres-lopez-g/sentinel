@@ -4,41 +4,53 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>Sentinel · Explorador local</title>
+    <meta
+      name="description"
+      content="Explorador local de Sentinel para revisar salud del colector, incidentes, eventos de autenticación y supresiones temporales."
+    />
+    <title>Sentinel, explorador local</title>
+    <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/styles.css" />
     <script src="/app.js" defer></script>
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">S</span>
-        <div>
-          <p class="eyebrow">SIEM self-hosted · perfil de un host</p>
-          <h1>Sentinel <span>Explorer</span></h1>
+    <a class="skip-link" href="#main">Saltar al contenido</a>
+
+    <header class="app-header">
+      <div class="header-inner">
+        <h1 class="brand">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <span class="brand-text">
+            <span class="brand-name">Sentinel</span>
+            <span class="brand-sub">Explorador local</span>
+          </span>
+        </h1>
+        <div class="header-actions">
+          <span id="conn-status" class="status-pill status-idle" role="status" aria-live="polite">Sin conectar</span>
+          <label class="switch" for="auto-refresh">
+            <input id="auto-refresh" type="checkbox" checked />
+            <span>Auto 5 s</span>
+          </label>
+          <button id="refresh-button" class="btn btn-primary" type="button">Actualizar</button>
         </div>
-      </div>
-      <div class="topbar-actions">
-        <span id="conn-status" class="status-pill status-idle" role="status" aria-live="polite">Sin conectar</span>
-        <label class="switch" for="auto-refresh">
-          <input id="auto-refresh" type="checkbox" checked />
-          <span>Auto 5 s</span>
-        </label>
-        <button id="refresh-button" class="btn btn-primary" type="button">Actualizar</button>
       </div>
     </header>
 
-    <main class="page">
-      <section id="token-gate" class="panel gate" aria-labelledby="gate-title" hidden>
-        <p class="eyebrow">Acceso local</p>
+    <main id="main" class="page">
+      <section id="token-gate" class="gate-panel" aria-labelledby="gate-title" hidden>
         <h2 id="gate-title">Pega el token de la API</h2>
-        <p class="muted">
+        <p>
           El servidor imprime una URL con <code>#token=…</code> al iniciar. También puedes leer el token desde
           <code>sentinel.db.token</code>.
         </p>
         <form id="token-form" class="gate-form">
-          <label for="token-input">Token</label>
-          <input id="token-input" name="token" type="password" autocomplete="off" spellcheck="false" required />
-          <button class="btn btn-primary" type="submit">Entrar</button>
+          <div class="field">
+            <label for="token-input">Token</label>
+            <div class="gate-row">
+              <input id="token-input" name="token" type="password" autocomplete="off" spellcheck="false" required />
+              <button class="btn btn-primary" type="submit">Entrar</button>
+            </div>
+          </div>
         </form>
         <p id="gate-error" class="form-error" role="alert" hidden></p>
       </section>
@@ -46,245 +58,355 @@
       <div id="app" hidden>
         <p id="banner-error" class="banner banner-error" role="alert" hidden></p>
 
-        <section aria-labelledby="health-title">
+        <section class="health-section" aria-labelledby="health-title">
           <div class="section-head">
-            <div>
-              <p class="eyebrow">Estado de la fuente</p>
+            <div class="section-heading">
               <h2 id="health-title">Salud del colector</h2>
+              <p id="health-meta" class="meta">Esperando la primera actualización…</p>
             </div>
-            <p id="health-meta" class="meta"></p>
           </div>
-          <div id="health-cards" class="cards"></div>
+          <dl id="health-cards" class="health-grid"></dl>
         </section>
 
-        <section aria-labelledby="gaps-title">
+        <section id="gaps-section" class="content-section" aria-labelledby="gaps-title" hidden>
           <div class="section-head">
-            <div>
-              <p class="eyebrow">Cobertura</p>
+            <div class="section-heading">
               <h2 id="gaps-title">Brechas de recolección</h2>
+              <p class="meta">Periodos sin lectura continua del canal. Revisa la cobertura antes de confiar en el rango.</p>
             </div>
             <span id="gaps-count" class="counter">0</span>
           </div>
-          <div class="panel table-panel">
-            <table class="data-table compact">
-              <thead>
-                <tr>
-                  <th>Observada (UTC)</th>
-                  <th>Motivo</th>
-                  <th>Generación</th>
-                  <th>Último bueno</th>
-                  <th>Pérdida mínima</th>
-                  <th>Recuperada (UTC)</th>
-                </tr>
-              </thead>
-              <tbody id="gaps-body"></tbody>
-            </table>
-            <p id="gaps-empty" class="empty" hidden>Sin brechas registradas.</p>
-          </div>
-        </section>
-
-        <section aria-labelledby="incidents-title">
-          <div class="section-head">
-            <div>
-              <p class="eyebrow">Detecciones</p>
-              <h2 id="incidents-title">Alertas e incidentes</h2>
+          <div class="table-frame">
+            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="gaps-title">
+              <table id="gaps-table" class="data-table responsive">
+                <thead>
+                  <tr>
+                    <th scope="col">Observada (UTC)</th>
+                    <th scope="col">Motivo</th>
+                    <th scope="col">Generación</th>
+                    <th scope="col">Último bueno</th>
+                    <th scope="col">Pérdida mínima</th>
+                    <th scope="col">Recuperada (UTC)</th>
+                  </tr>
+                </thead>
+                <tbody id="gaps-body"></tbody>
+              </table>
             </div>
-            <p id="rules-meta" class="meta"></p>
-          </div>
-          <div class="panel table-panel">
-            <table class="data-table compact">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Severidad</th>
-                  <th>Riesgo</th>
-                  <th>Estado</th>
-                  <th>Host</th>
-                  <th>Cuenta</th>
-                  <th>Alertas</th>
-                  <th>Actualizado (UTC)</th>
-                </tr>
-              </thead>
-              <tbody id="incidents-body"></tbody>
-            </table>
-            <p id="incidents-empty" class="empty" hidden>Sin incidentes detectados.</p>
+            <p id="gaps-empty" class="empty-state" hidden>Sin brechas registradas.</p>
+            <p id="gaps-error" class="empty-state is-error" role="status" hidden></p>
           </div>
         </section>
 
-        <section aria-labelledby="events-title">
+        <section class="content-section" aria-labelledby="incidents-title">
           <div class="section-head">
-            <div>
-              <p class="eyebrow">Investigación</p>
+            <div class="section-heading">
+              <h2 id="incidents-title">Incidentes</h2>
+              <p class="meta">Alertas agrupadas por host, cuenta y familia de regla. Abre un incidente para revisar evidencia y estado.</p>
+            </div>
+            <div class="section-aside">
+              <p id="rules-meta" class="meta"></p>
+              <span id="incidents-count" class="counter">0</span>
+            </div>
+          </div>
+          <div class="table-frame">
+            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="incidents-title">
+              <table id="incidents-table" class="data-table responsive">
+                <thead>
+                  <tr>
+                    <th scope="col">Incidente</th>
+                    <th scope="col">Severidad</th>
+                    <th scope="col">Riesgo</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Host</th>
+                    <th scope="col">Cuenta</th>
+                    <th scope="col">Alertas</th>
+                    <th scope="col">Actualizado (UTC)</th>
+                  </tr>
+                </thead>
+                <tbody id="incidents-body"></tbody>
+              </table>
+            </div>
+            <p id="incidents-loading" class="empty-state" hidden>Cargando incidentes…</p>
+            <p id="incidents-empty" class="empty-state" hidden>Sin incidentes detectados en este momento.</p>
+            <p id="incidents-error" class="empty-state is-error" role="status" hidden></p>
+          </div>
+        </section>
+
+        <section class="content-section" aria-labelledby="events-title">
+          <div class="section-head">
+            <div class="section-heading">
               <h2 id="events-title">Eventos de autenticación</h2>
+              <p class="meta">Orden por recepción descendente. Tiempos mostrados en UTC.</p>
             </div>
-            <p class="meta">Orden: recepción descendente · tiempos en UTC</p>
           </div>
 
-          <form id="filters" class="panel filters" aria-label="Filtros de eventos">
-            <div class="field">
-              <label for="filter-from">Desde (hora local)</label>
-              <input id="filter-from" name="from" type="datetime-local" />
-            </div>
-            <div class="field">
-              <label for="filter-to">Hasta (hora local)</label>
-              <input id="filter-to" name="to" type="datetime-local" />
-            </div>
-            <fieldset class="field field-inline">
-              <legend>Código</legend>
-              <label class="check"><input type="checkbox" name="code" value="4624" checked /> 4624 · éxito</label>
-              <label class="check"><input type="checkbox" name="code" value="4625" checked /> 4625 · fallo</label>
-              <label class="check"><input type="checkbox" name="code" value="1001" checked /> 1001 · SSH éxito</label>
-              <label class="check"><input type="checkbox" name="code" value="1002" checked /> 1002 · SSH fallo</label>
-            </fieldset>
-            <div class="field">
-              <label for="filter-outcome">Resultado</label>
-              <select id="filter-outcome" name="outcome">
-                <option value="">Todos</option>
-                <option value="success">Success</option>
-                <option value="failure">Failure</option>
-                <option value="unknown">Unknown</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="filter-account">Cuenta</label>
-              <input id="filter-account" name="account" type="text" placeholder="p. ej. j.doe" autocomplete="off" />
-            </div>
-            <div class="field">
-              <label for="filter-ip">IP origen</label>
-              <input id="filter-ip" name="source_ip" type="text" placeholder="203.0.113.45" autocomplete="off" />
-            </div>
-            <div class="field">
-              <label for="filter-generation">Generación</label>
-              <input id="filter-generation" name="generation" type="text" placeholder="demo-…" autocomplete="off" />
-            </div>
-            <div class="field">
-              <label for="filter-limit">Por página</label>
-              <select id="filter-limit" name="limit">
-                <option value="25">25</option>
-                <option value="50" selected>50</option>
-                <option value="100">100</option>
-                <option value="200">200</option>
-              </select>
-            </div>
-            <div class="filter-actions">
-              <button class="btn btn-primary" type="submit">Buscar</button>
-              <button id="reset-filters" class="btn" type="button">Limpiar</button>
-            </div>
-          </form>
+          <details id="filters-disclosure" class="filter-disclosure" open>
+            <summary>
+              <span>Filtros de eventos</span>
+              <span id="filters-summary" class="filter-summary">Últimas 24 horas</span>
+            </summary>
+            <form id="filters" class="filters" aria-label="Filtros de eventos">
+              <div class="field">
+                <label for="filter-from">Desde (hora local)</label>
+                <input id="filter-from" name="from" type="datetime-local" />
+              </div>
+              <div class="field">
+                <label for="filter-to">Hasta (hora local)</label>
+                <input id="filter-to" name="to" type="datetime-local" />
+              </div>
+              <div class="field">
+                <label for="filter-outcome">Resultado</label>
+                <select id="filter-outcome" name="outcome">
+                  <option value="">Todos</option>
+                  <option value="success">Éxito</option>
+                  <option value="failure">Fallo</option>
+                  <option value="unknown">Desconocido</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="filter-limit">Por página</label>
+                <select id="filter-limit" name="limit">
+                  <option value="25">25</option>
+                  <option value="50" selected>50</option>
+                  <option value="100">100</option>
+                  <option value="200">200</option>
+                </select>
+              </div>
+              <fieldset class="field field-inline field-span-2">
+                <legend>Código de evento</legend>
+                <label class="check"><input type="checkbox" name="code" value="4624" checked /> 4624 éxito Windows</label>
+                <label class="check"><input type="checkbox" name="code" value="4625" checked /> 4625 fallo Windows</label>
+                <label class="check"><input type="checkbox" name="code" value="1001" checked /> 1001 éxito SSH</label>
+                <label class="check"><input type="checkbox" name="code" value="1002" checked /> 1002 fallo SSH</label>
+              </fieldset>
+              <div class="field">
+                <label for="filter-account">Cuenta</label>
+                <input id="filter-account" name="account" type="text" placeholder="p. ej. j.doe" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="filter-ip">IP origen</label>
+                <input id="filter-ip" name="source_ip" type="text" placeholder="203.0.113.45" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="filter-generation">Generación</label>
+                <input id="filter-generation" name="generation" type="text" placeholder="demo-…" autocomplete="off" />
+              </div>
+              <div class="filter-actions">
+                <button class="btn btn-primary" type="submit">Buscar</button>
+                <button id="reset-filters" class="btn" type="button">Limpiar</button>
+              </div>
+            </form>
+          </details>
 
-          <div class="panel table-panel">
+          <div class="table-frame">
             <div class="table-toolbar">
               <p id="events-summary" class="meta" aria-live="polite">Sin consultar</p>
               <div class="toolbar-actions">
-                <button id="export-csv" class="btn btn-ghost" type="button" disabled>Exportar CSV</button>
-                <button id="export-json" class="btn btn-ghost" type="button" disabled>Exportar JSON</button>
+                <button id="export-csv" class="btn btn-quiet btn-small" type="button" disabled>Exportar CSV</button>
+                <button id="export-json" class="btn btn-quiet btn-small" type="button" disabled>Exportar JSON</button>
               </div>
             </div>
-            <div class="table-scroll">
-              <table class="data-table events-table">
+            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="events-title">
+              <table id="events-table" class="data-table events-table responsive">
                 <thead>
                   <tr>
-                    <th>Recibido (UTC)</th>
-                    <th>Ocurrió (UTC)</th>
-                    <th>Código</th>
-                    <th>Resultado</th>
-                    <th>Cuenta</th>
-                    <th>IP origen</th>
-                    <th>Logon</th>
-                    <th>Host</th>
-                    <th>Registro</th>
+                    <th scope="col">Recibido (UTC)</th>
+                    <th scope="col">Ocurrido (UTC)</th>
+                    <th scope="col">Código</th>
+                    <th scope="col">Resultado</th>
+                    <th scope="col">Cuenta</th>
+                    <th scope="col">IP origen</th>
+                    <th scope="col">Tipo de logon</th>
+                    <th scope="col">Host</th>
+                    <th scope="col">Registro</th>
+                    <th scope="col">Detalle</th>
                   </tr>
                 </thead>
                 <tbody id="events-body"></tbody>
               </table>
             </div>
-            <p id="events-empty" class="empty" hidden>No hay eventos con estos filtros.</p>
-            <p id="events-loading" class="empty" hidden>Cargando…</p>
+            <p id="events-empty" class="empty-state" hidden>No hay eventos con estos filtros. Ajusta el rango de fechas o limpia los filtros.</p>
+            <p id="events-error" class="empty-state is-error" role="status" hidden></p>
+            <p id="events-loading" class="empty-state" hidden>Cargando eventos…</p>
             <div id="events-more" class="more-row" hidden>
-              <button id="load-more" class="btn btn-primary" type="button">Cargar más</button>
+              <button id="load-more" class="btn" type="button">Cargar más</button>
             </div>
+          </div>
+        </section>
+
+        <section class="content-section" aria-labelledby="suppressions-title">
+          <div class="section-head">
+            <div class="section-heading">
+              <h2 id="suppressions-title">Supresiones</h2>
+              <p class="meta">Exclusiones temporales para ventanas de mantenimiento. Afectan alertas nuevas y no borran evidencia existente.</p>
+            </div>
+            <div class="section-aside">
+              <span id="suppressions-count" class="counter">0</span>
+              <button id="new-suppression" class="btn" type="button">Nueva supresión</button>
+            </div>
+          </div>
+          <p id="suppressions-message" class="inline-message" role="status" aria-live="polite" hidden></p>
+          <div class="table-frame">
+            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="suppressions-title">
+              <table id="suppressions-table" class="data-table responsive">
+                <thead>
+                  <tr>
+                    <th scope="col">ID</th>
+                    <th scope="col">Regla</th>
+                    <th scope="col">Host</th>
+                    <th scope="col">Cuenta</th>
+                    <th scope="col">Motivo</th>
+                    <th scope="col">Creada por</th>
+                    <th scope="col">Vence (UTC)</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acción</th>
+                  </tr>
+                </thead>
+                <tbody id="suppressions-body"></tbody>
+              </table>
+            </div>
+            <p id="suppressions-loading" class="empty-state" hidden>Cargando supresiones…</p>
+            <p id="suppressions-empty" class="empty-state" hidden>No hay supresiones registradas. Crea una para una ventana de mantenimiento.</p>
+            <p id="suppressions-error" class="empty-state is-error" role="status" hidden></p>
           </div>
         </section>
       </div>
     </main>
 
-    <dialog id="detail-dialog" class="detail-dialog" aria-labelledby="detail-title">
-      <div class="detail-head">
+    <dialog id="detail-dialog" class="dialog detail-dialog dialog-wide" aria-labelledby="detail-title">
+      <div class="dialog-head">
         <div>
-          <p class="eyebrow">Evidencia</p>
           <h2 id="detail-title">Detalle del evento</h2>
+          <p id="detail-subtitle" class="meta">Evidencia normalizada y XML original</p>
         </div>
-        <button id="detail-close" class="btn" type="button">Cerrar</button>
+        <button id="detail-close" class="btn btn-quiet" type="button">Cerrar</button>
       </div>
-      <p id="detail-message" class="banner" role="status" hidden></p>
-      <div id="detail-summary" class="detail-grid"></div>
-      <section class="detail-section">
-        <h3>Evidencia normalizada</h3>
-        <pre id="detail-normalized" class="code-block"></pre>
-      </section>
-      <section class="detail-section">
-        <h3>XML original</h3>
-        <pre id="detail-raw" class="code-block"></pre>
-      </section>
+      <div class="dialog-body">
+        <p id="detail-message" class="banner" role="status" hidden></p>
+        <p id="detail-loading" class="empty-state" hidden>Cargando detalle del evento…</p>
+        <dl id="detail-summary" class="detail-grid"></dl>
+        <section class="dialog-section" aria-labelledby="detail-normalized-title">
+          <h3 id="detail-normalized-title">Evidencia normalizada</h3>
+          <pre id="detail-normalized" class="code-block" tabindex="0"></pre>
+        </section>
+        <section class="dialog-section" aria-labelledby="detail-raw-title">
+          <h3 id="detail-raw-title">XML original</h3>
+          <pre id="detail-raw" class="code-block" tabindex="0"></pre>
+        </section>
+      </div>
     </dialog>
 
-    <dialog id="incident-dialog" class="detail-dialog" aria-labelledby="incident-title">
-      <div class="detail-head">
+    <dialog id="incident-dialog" class="dialog detail-dialog dialog-wide" aria-labelledby="incident-title">
+      <div class="dialog-head">
         <div>
-          <p class="eyebrow">Investigación</p>
           <h2 id="incident-title">Detalle del incidente</h2>
+          <p class="meta">Alertas, evidencia enlazada, línea de tiempo y acciones del analista.</p>
         </div>
-        <button id="incident-close" class="btn" type="button">Cerrar</button>
+        <button id="incident-close" class="btn btn-quiet" type="button">Cerrar</button>
       </div>
-      <p id="incident-message" class="banner" role="status" hidden></p>
-      <div id="incident-summary" class="detail-grid"></div>
-      <section class="detail-section">
-        <h3>Alertas y evidencia</h3>
-        <div id="incident-alerts" class="alert-list"></div>
-      </section>
-      <section class="detail-section">
-        <h3>Línea de tiempo</h3>
-        <ol id="incident-timeline" class="timeline"></ol>
-      </section>
-      <div class="workflow-grid">
-        <form id="status-form" class="panel workflow-form">
-          <h3>Actualizar estado</h3>
-          <div class="field">
-            <label for="status-next">Nuevo estado</label>
-            <select id="status-next">
-              <option value="investigating">Investigando</option>
-              <option value="resolved">Resuelto</option>
-              <option value="closed">Cerrado</option>
-              <option value="open">Reabrir</option>
+      <div class="dialog-body">
+        <p id="incident-message" class="banner" role="status" hidden></p>
+        <p id="incident-loading" class="empty-state" hidden>Cargando detalle del incidente…</p>
+        <dl id="incident-summary" class="detail-grid"></dl>
+        <section class="dialog-section" aria-labelledby="incident-alerts-title">
+          <h3 id="incident-alerts-title">Alertas y evidencia</h3>
+          <div id="incident-alerts" class="alert-list"></div>
+        </section>
+        <section class="dialog-section" aria-labelledby="incident-timeline-title">
+          <h3 id="incident-timeline-title">Línea de tiempo</h3>
+          <ol id="incident-timeline" class="timeline"></ol>
+        </section>
+        <div class="workflow-grid">
+          <form id="status-form" class="workflow-form">
+            <h3>Actualizar estado</h3>
+            <div class="field">
+              <label for="status-next">Nuevo estado</label>
+              <select id="status-next">
+                <option value="investigating">Investigando</option>
+                <option value="resolved">Resuelto</option>
+                <option value="closed">Cerrado</option>
+                <option value="open">Reabrir</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="status-reason">Motivo (obligatorio al reabrir)</label>
+              <input id="status-reason" type="text" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="status-actor">Analista</label>
+              <input id="status-actor" type="text" value="analyst" autocomplete="off" />
+            </div>
+            <button class="btn btn-primary" type="submit">Guardar estado</button>
+          </form>
+          <form id="note-form" class="workflow-form">
+            <h3>Agregar nota</h3>
+            <div class="field">
+              <label for="note-body">Nota de investigación</label>
+              <textarea id="note-body" rows="4" maxlength="4000"></textarea>
+            </div>
+            <div class="field">
+              <label for="note-actor">Analista</label>
+              <input id="note-actor" type="text" value="analyst" autocomplete="off" />
+            </div>
+            <button class="btn" type="submit">Agregar nota</button>
+          </form>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="suppression-dialog" class="dialog dialog-narrow" aria-labelledby="suppression-title">
+      <form id="suppression-form" class="dialog-form">
+        <div class="dialog-head">
+          <div>
+            <h2 id="suppression-title">Nueva supresión</h2>
+            <p class="meta">Afecta solo alertas nuevas mientras esté activa. No elimina alertas, evidencia ni entradas de la línea de tiempo.</p>
+          </div>
+          <button id="suppression-close" class="btn btn-quiet" type="button">Cerrar</button>
+        </div>
+        <p id="suppression-form-message" class="banner banner-error" role="alert" hidden></p>
+        <div class="form-grid">
+          <div class="field field-full">
+            <label for="suppression-rule">Regla</label>
+            <select id="suppression-rule" name="rule_id" required>
+              <option value="auth_failure_burst_then_success">auth_failure_burst_then_success</option>
+              <option value="auth_failure_burst">auth_failure_burst</option>
             </select>
           </div>
           <div class="field">
-            <label for="status-reason">Motivo (obligatorio al reabrir)</label>
-            <input id="status-reason" type="text" autocomplete="off" />
+            <label for="suppression-host">Host (opcional)</label>
+            <input id="suppression-host" name="host" type="text" placeholder="lab-win-01" autocomplete="off" />
           </div>
           <div class="field">
-            <label for="status-actor">Analista</label>
-            <input id="status-actor" type="text" value="analyst" autocomplete="off" />
-          </div>
-          <button class="btn btn-primary" type="submit">Guardar estado</button>
-        </form>
-        <form id="note-form" class="panel workflow-form">
-          <h3>Agregar nota</h3>
-          <div class="field">
-            <label for="note-body">Nota de investigación</label>
-            <textarea id="note-body" rows="4" maxlength="4000"></textarea>
+            <label for="suppression-account">Cuenta (opcional)</label>
+            <input id="suppression-account" name="account" type="text" placeholder="j.doe" autocomplete="off" />
           </div>
           <div class="field">
-            <label for="note-actor">Analista</label>
-            <input id="note-actor" type="text" value="analyst" autocomplete="off" />
+            <label for="suppression-created-by">Creada por</label>
+            <input id="suppression-created-by" name="created_by" type="text" value="analyst" autocomplete="off" />
           </div>
-          <button class="btn btn-primary" type="submit">Agregar nota</button>
-        </form>
-      </div>
+          <div class="field">
+            <label for="suppression-expires">Vence (hora local)</label>
+            <input id="suppression-expires" name="expires_at" type="datetime-local" required aria-describedby="suppression-expires-hint" />
+            <p id="suppression-expires-hint" class="field-hint">Se envía a la API en UTC.</p>
+          </div>
+          <div class="field field-full">
+            <label for="suppression-reason">Motivo</label>
+            <textarea id="suppression-reason" name="reason" rows="2" maxlength="500" required placeholder="Ventana de mantenimiento programada"></textarea>
+          </div>
+        </div>
+        <div class="dialog-actions">
+          <button id="suppression-cancel" class="btn" type="button">Cancelar</button>
+          <button id="suppression-submit" class="btn btn-primary" type="submit">Crear supresión</button>
+        </div>
+      </form>
     </dialog>
 
     <footer class="footer">
-      Sentinel · escucha solo en loopback · el token se guarda en <code>sessionStorage</code> y nunca se envía en URLs.
+      <div class="footer-inner">
+        <p>
+          Sentinel escucha solo en loopback. El token se guarda en <code>sessionStorage</code> y nunca se envía en URLs.
+        </p>
+      </div>
     </footer>
   </body>
 </html>
