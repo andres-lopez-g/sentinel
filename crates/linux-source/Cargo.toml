@@ -1,6 +1,6 @@
 [package]
 name = "sentinel-linux-source"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 description = "Linux systemd journal source adapter for Sentinel"
 license.workspace = true
 edition.workspace = true

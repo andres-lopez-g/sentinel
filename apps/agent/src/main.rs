@@ -32,7 +32,7 @@ mod linux_runner {
         Configuration(String),
     }
 
-    #[derive(Debug)]
+    #[derive(Debug, PartialEq, Eq)]
     struct Options {
         database: PathBuf,
         generation: String,
@@ -59,39 +59,46 @@ mod linux_runner {
         }
     }
 
-    fn usage() {
-        eprintln!(
-            "usage: sentinel-agent [--database FILE] [--generation NAME] [--timeout-ms N] [--once] [--journalctl PATH] [--min-coverage-hours N] [--max-silence-hours N] [--health-interval-seconds N]"
-        );
-        eprintln!(
-            "  --journalctl PATH  override the journalctl executable (tests and advanced operation; Linux only)"
-        );
-        eprintln!(
-            "  --min-coverage-hours N  require journal history older than N hours (default 24; 0 disables; Linux only)"
-        );
-        eprintln!(
-            "  --max-silence-hours N  degrade when the newest journal entry is older than N hours (default 24; 0 disables; Linux only)"
-        );
-        eprintln!(
-            "  --health-interval-seconds N  seconds between journal health checks (default 60, must be positive; Linux only)"
-        );
+    const USAGE: &str = "\
+usage: sentinel-agent [--database FILE] [--generation NAME] [--timeout-ms N] [--once] [--journalctl PATH] [--min-coverage-hours N] [--max-silence-hours N] [--health-interval-seconds N] [--help] [--version]
+  --database FILE            SQLite spool path (default sentinel.db)
+  --generation NAME          source generation label (default local-1)
+  --timeout-ms N             poll/sleep interval in milliseconds (default 1000, must be positive)
+  --once                     run one journal poll cycle and exit
+  --journalctl PATH          override the journalctl executable (tests and advanced operation; Linux only)
+  --min-coverage-hours N     require journal history older than N hours (default 24; 0 disables)
+  --max-silence-hours N      degrade when the newest journal entry is older than N hours (default 24; 0 disables)
+  --health-interval-seconds N  seconds between journal health checks (default 60, must be positive)
+  -h, --help                 print this help to stdout and exit
+  -V, --version              print version to stdout and exit
+";
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Parsed {
+        Run(Options),
+        Help,
+        Version,
     }
 
-    fn options() -> Result<Options, AgentError> {
+    fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, AgentError> {
         let mut options = Options::default();
-        let mut args = env::args().skip(1);
+        let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             match flag.as_str() {
+                "--help" | "-h" => return Ok(Parsed::Help),
+                "--version" | "-V" => return Ok(Parsed::Version),
                 "--once" => options.once = true,
-                "--help" | "-h" => {
-                    usage();
-                    return Err(AgentError::Configuration("help".to_string()));
-                }
-                other => {
+                "--database"
+                | "--generation"
+                | "--timeout-ms"
+                | "--journalctl"
+                | "--min-coverage-hours"
+                | "--max-silence-hours"
+                | "--health-interval-seconds" => {
                     let value = args.next().ok_or_else(|| {
-                        AgentError::Configuration(format!("{other} needs a value"))
+                        AgentError::Configuration(format!("{flag} needs a value"))
                     })?;
-                    match other {
+                    match flag.as_str() {
                         "--database" => options.database = PathBuf::from(value),
                         "--generation" => options.generation = value,
                         "--journalctl" => options.journalctl = Some(PathBuf::from(value)),
@@ -120,13 +127,11 @@ mod linux_runner {
                                     )
                                 })?;
                         }
-                        _ => {
-                            usage();
-                            return Err(AgentError::Configuration(format!(
-                                "unknown option {other}"
-                            )));
-                        }
+                        _ => unreachable!("value flag matched above"),
                     }
+                }
+                other => {
+                    return Err(AgentError::Configuration(format!("unknown option {other}")));
                 }
             }
         }
@@ -147,7 +152,7 @@ mod linux_runner {
                 ));
             }
         }
-        Ok(options)
+        Ok(Parsed::Run(options))
     }
 
     fn open_source(
@@ -329,18 +334,31 @@ mod linux_runner {
     }
 
     pub fn main() -> ExitCode {
-        match run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(AgentError::Configuration(message)) if message == "help" => ExitCode::SUCCESS,
+        match parse_args(env::args().skip(1)) {
+            Ok(Parsed::Help) => {
+                print!("{USAGE}");
+                ExitCode::SUCCESS
+            }
+            Ok(Parsed::Version) => {
+                println!("sentinel-agent {}", env!("CARGO_PKG_VERSION"));
+                ExitCode::SUCCESS
+            }
+            Ok(Parsed::Run(options)) => match run(options) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("sentinel-agent stopped: {error}");
+                    ExitCode::FAILURE
+                }
+            },
             Err(error) => {
-                eprintln!("sentinel-agent stopped: {error}");
+                eprintln!("sentinel-agent: {error}");
+                eprint!("{USAGE}");
                 ExitCode::FAILURE
             }
         }
     }
 
-    fn run() -> Result<(), AgentError> {
-        let options = options()?;
+    fn run(options: Options) -> Result<(), AgentError> {
         let mut store = Store::open(&options.database)?;
         let state = store.source_state()?;
         let generation = state
@@ -518,6 +536,69 @@ mod linux_runner {
                     let _ = std::fs::remove_file(PathBuf::from(path));
                 }
             }
+        }
+
+        fn cli_args(values: &[&str]) -> Vec<String> {
+            values.iter().map(|value| value.to_string()).collect()
+        }
+
+        #[test]
+        fn cli_parses_help_version_and_collector_options() {
+            assert_eq!(parse_args(cli_args(&["--help"])).unwrap(), Parsed::Help);
+            assert_eq!(parse_args(cli_args(&["-h"])).unwrap(), Parsed::Help);
+            assert_eq!(
+                parse_args(cli_args(&["--version"])).unwrap(),
+                Parsed::Version
+            );
+            assert_eq!(parse_args(cli_args(&["-V"])).unwrap(), Parsed::Version);
+            assert_eq!(
+                parse_args(cli_args(&[])).unwrap(),
+                Parsed::Run(Options::default())
+            );
+            assert_eq!(
+                parse_args(cli_args(&[
+                    "--database",
+                    "custom.db",
+                    "--generation",
+                    "edge-2",
+                    "--timeout-ms",
+                    "250",
+                    "--once",
+                    "--journalctl",
+                    "/usr/bin/journalctl",
+                    "--min-coverage-hours",
+                    "12",
+                    "--max-silence-hours",
+                    "6",
+                    "--health-interval-seconds",
+                    "30",
+                ]))
+                .unwrap(),
+                Parsed::Run(Options {
+                    database: PathBuf::from("custom.db"),
+                    generation: "edge-2".to_string(),
+                    timeout_ms: 250,
+                    once: true,
+                    journalctl: Some(PathBuf::from("/usr/bin/journalctl")),
+                    min_coverage_hours: 12,
+                    max_silence_hours: 6,
+                    health_interval_seconds: 30,
+                })
+            );
+            assert!(parse_args(cli_args(&["--health-interval-seconds", "0"]))
+                .unwrap_err()
+                .to_string()
+                .contains("must be positive"));
+            assert!(parse_args(cli_args(&["--database"]))
+                .unwrap_err()
+                .to_string()
+                .contains("needs a value"));
+            assert!(parse_args(cli_args(&["--bogus"]))
+                .unwrap_err()
+                .to_string()
+                .contains("unknown option"));
+            assert!(USAGE.contains("--version"));
+            assert!(USAGE.contains("--help"));
         }
 
         #[test]
@@ -746,30 +827,46 @@ mod windows_runner {
         }
     }
 
-    fn usage() {
-        eprintln!(
-            "usage: sentinel-agent [--database FILE] [--generation NAME] [--channel NAME] [--timeout-ms N]"
-        );
+    const USAGE: &str = "\
+usage: sentinel-agent [--database FILE] [--generation NAME] [--channel NAME] [--timeout-ms N] [--help] [--version]
+  --database FILE    SQLite spool path (default sentinel.db)
+  --generation NAME  source generation label (default local-1)
+  --channel NAME     Windows Event Log channel (default Security)
+  --timeout-ms N     pull wait timeout in milliseconds (default 1000, must be positive)
+  -h, --help         print this help to stdout and exit
+  -V, --version      print version to stdout and exit
+";
+
+    enum Parsed {
+        Run(Options),
+        Help,
+        Version,
     }
 
-    fn options() -> Result<Options, AgentError> {
+    fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, AgentError> {
         let mut options = Options::default();
-        let mut args = env::args().skip(1);
+        let mut args = args.into_iter();
         while let Some(flag) = args.next() {
-            let value = args
-                .next()
-                .ok_or_else(|| AgentError::Configuration(format!("{flag} needs a value")))?;
             match flag.as_str() {
-                "--database" => options.database = PathBuf::from(value),
-                "--generation" => options.generation = value,
-                "--channel" => options.channel = value,
-                "--timeout-ms" => {
-                    options.timeout_ms = value.parse::<u32>().map_err(|_| {
-                        AgentError::Configuration("invalid --timeout-ms".to_string())
+                "--help" | "-h" => return Ok(Parsed::Help),
+                "--version" | "-V" => return Ok(Parsed::Version),
+                "--database" | "--generation" | "--channel" | "--timeout-ms" => {
+                    let value = args.next().ok_or_else(|| {
+                        AgentError::Configuration(format!("{flag} needs a value"))
                     })?;
+                    match flag.as_str() {
+                        "--database" => options.database = PathBuf::from(value),
+                        "--generation" => options.generation = value,
+                        "--channel" => options.channel = value,
+                        "--timeout-ms" => {
+                            options.timeout_ms = value.parse::<u32>().map_err(|_| {
+                                AgentError::Configuration("invalid --timeout-ms".to_string())
+                            })?;
+                        }
+                        _ => unreachable!("value flag matched above"),
+                    }
                 }
                 other => {
-                    usage();
                     return Err(AgentError::Configuration(format!("unknown option {other}")));
                 }
             }
@@ -779,21 +876,35 @@ mod windows_runner {
                 "--timeout-ms must be positive".to_string(),
             ));
         }
-        Ok(options)
+        Ok(Parsed::Run(options))
     }
 
     pub fn main() -> ExitCode {
-        match run() {
-            Ok(()) => ExitCode::SUCCESS,
+        match parse_args(env::args().skip(1)) {
+            Ok(Parsed::Help) => {
+                print!("{USAGE}");
+                ExitCode::SUCCESS
+            }
+            Ok(Parsed::Version) => {
+                println!("sentinel-agent {}", env!("CARGO_PKG_VERSION"));
+                ExitCode::SUCCESS
+            }
+            Ok(Parsed::Run(options)) => match run(options) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("sentinel-agent stopped: {error}");
+                    ExitCode::FAILURE
+                }
+            },
             Err(error) => {
-                eprintln!("sentinel-agent stopped: {error}");
+                eprintln!("sentinel-agent: {error}");
+                eprint!("{USAGE}");
                 ExitCode::FAILURE
             }
         }
     }
 
-    fn run() -> Result<(), AgentError> {
-        let options = options()?;
+    fn run(options: Options) -> Result<(), AgentError> {
         let mut store = Store::open(&options.database)?;
         let state = store.source_state()?;
         let generation = state

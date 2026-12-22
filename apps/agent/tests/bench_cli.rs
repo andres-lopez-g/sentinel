@@ -83,7 +83,8 @@ fn bench_cli_refuses_existing_database_and_help_succeeds() {
 
     let help = binary().arg("--help").output().unwrap();
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stderr).contains("usage: sentinel-bench"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("usage: sentinel-bench"));
+    assert!(help.stderr.is_empty());
 
     let bad = binary().arg("--events").arg("0").output().unwrap();
     assert!(!bad.status.success());

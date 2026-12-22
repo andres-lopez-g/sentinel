@@ -1,39 +1,47 @@
 # Sentinel
 
-Sentinel is a self-hosted security information and event management platform for Windows and Linux. The first release helps an analyst answer a concrete question: **which Windows logons succeeded or failed, on which endpoint, and was collection healthy at the time?**
+Sentinel is a self-hosted security information and event management platform for Windows and Linux. The current release helps an analyst answer a concrete question: **which logons succeeded or failed, on which endpoint, and was collection healthy at the time?**
 
-**Status · Phase 1 local profile.** Working today on Linux and Windows builds:
+**Status · Linux alpha `v0.1.0-alpha.1`.** This alpha is a functional single-host **Linux** local profile. Working today on Linux:
 
-- `crates/protocol` — v1 event model, validation and Windows 4624/4625 XML parser.
-- `crates/detection` — versioned rule definitions, authentication burst–success matching and explainable risk scoring.
-- `crates/agent-core` — WAL SQLite spool, atomic bookmarks, source generations, gap accounting, retention, filtered keyset queries, alerts, incidents, evidence links, analyst notes/status history and suppressions.
-- `crates/windows-source` — Windows Event Log pull subscription and channel health (native Windows code is compiled in Windows CI).
-- `crates/linux-source` — systemd journal adapter for OpenSSH `sshd`/`sshd-session` authentication events with cursor bookmarks (`1001` success, `1002` failure).
-- `apps/agent` — Windows and Linux collector loops plus the cross-platform `sentinel-replay` demo/fixture tool (`--demo`, `--linux-demo`), `sentinel-backup` online snapshot helper and `sentinel-bench` reproducible local spool benchmark.
-- `apps/api` + `apps/web` — loopback HTTP API with bearer-token auth, request IDs, detection/incident workflow and an embedded analyst explorer.
-- `packaging/systemd` — hardened systemd units for the Linux collector and loopback API.
+- `crates/linux-source` — systemd journal collector adapter for OpenSSH `sshd`/`sshd-session` authentication events with cursor bookmarks, generation recovery and health/gap accounting (`1001` success, `1002` failure).
+- `crates/protocol` and `crates/detection` — v1 event model with Windows 4624/4625 XML parser and two versioned authentication rules (`auth_failure_burst_then_success`, `auth_failure_burst`) with explainable risk scoring.
+- `crates/agent-core` — WAL SQLite spool, atomic bookmarks, gap accounting, retention, filtered keyset queries, alerts, incidents, evidence links, analyst notes/status history and suppressions.
+- `apps/agent` — Linux collector loop plus `sentinel-replay` (`--linux-demo`), consistent online `sentinel-backup` and the reproducible `sentinel-bench` local benchmark.
+- `apps/api` + `apps/web` — loopback-only HTTP API with `0600` bearer-token auth and the embedded analyst explorer on `127.0.0.1:8787`.
+- `packaging/systemd` — hardened units, `install.sh`, reproducible `package-linux.sh`, release tarball and `.github/workflows/release.yml` for `v*` tags.
+- **Windows remains experimental:** `crates/windows-source` and the Windows collector build in CI, but there is no clean-VM verification, service packaging, token ACL hardening or performance baseline for this alpha.
 
-Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, live Linux service installation verification and live journal rotation/retention behavior on a real sshd host, additional detection families, and measured performance budgets for Windows endpoint cost and the fleet server profile. A local SQLite benchmark baseline is measured in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); it is not a Windows or fleet gate. See [agent operations](docs/AGENT_OPERATIONS.md), [backup and restore](docs/BACKUP_RESTORE.md), [Linux collector](docs/LINUX_COLLECTOR.md), [systemd packaging](packaging/systemd/README.md), [loopback API](docs/LOOPBACK_API.md) and [detection rules](docs/DETECTION_RULES.md) for what the code does today.
+See [CHANGELOG.md](CHANGELOG.md) for release notes. Still pending: clean Windows VM verification, live Linux host journal rotation/retention verification, additional detection families and measured Windows/fleet performance budgets. A local SQLite benchmark baseline is measured in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); it is not a Windows or fleet gate. See [agent operations](docs/AGENT_OPERATIONS.md), [Linux collector](docs/LINUX_COLLECTOR.md), [systemd packaging](packaging/systemd/README.md), [loopback API](docs/LOOPBACK_API.md), [backup and restore](docs/BACKUP_RESTORE.md) and [detection rules](docs/DETECTION_RULES.md) for what the code does today.
 
-## Quick start (synthetic demo)
+## Quick start (Linux alpha)
 
 ```bash
-# Generate 33 synthetic Windows-shaped logon events for the last ~10 hours.
-# Includes a failed burst followed by a success that raises one critical incident.
-cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --demo
+# 1. Build the five release binaries
+cargo build --release --locked -p sentinel-agent --bins
+cargo build --release --locked -p sentinel-api
 
-# Or 21 synthetic OpenSSH journal events normalized by the Linux parser;
-# raises one critical incident for the same burst-then-success pattern
-cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --linux-demo
+# 2. Generate 21 synthetic OpenSSH journal events normalized by the Linux parser;
+#    raises one critical incident for the burst-then-success pattern
+target/release/sentinel-replay --database sentinel.db --linux-demo
 
-# Write a consistent online snapshot while the collector/API may be running
-cargo run -p sentinel-agent --bin sentinel-backup -- --database sentinel.db --output sentinel-backup.db
+# 3a. Start the loopback API and embedded explorer against the demo database
+#     (foreground; open the printed URL, Ctrl-C to stop)
+target/release/sentinel-api --database sentinel.db
 
-# Start the loopback API and embedded explorer; open the printed URL
-cargo run -p sentinel-api -- --database sentinel.db
+# 3b. Or install the hardened systemd services for live journal collection (root):
+#     copies the 5 binaries and units, creates the sentinel account, reloads
+#     systemd, and with --enable enables + starts both services
+sudo ./packaging/systemd/install.sh --enable
+
+# 4. Optional: write a consistent online snapshot while collection/API are running
+target/release/sentinel-backup --database sentinel.db --output sentinel-backup.db
+
+# Check any binary's version/flags
+target/release/sentinel-agent --version
 ```
 
-The explorer URL contains a one-time token in the URL fragment (`#token=...`), which the UI stores in `sessionStorage`. The API refuses non-loopback bind addresses. The explorer shows collector health, gaps, the detected incident with evidence links, and a triage workflow for notes and status changes. See [docs/LOOPBACK_API.md](docs/LOOPBACK_API.md) for routes, filters, cursor pagination, error format and security details, and [docs/DETECTION_RULES.md](docs/DETECTION_RULES.md) for rule semantics and scoring.
+The demo database can also be seeded with `--demo` for the Windows-shaped synthetic fixture. The explorer URL contains a one-time token in the URL fragment (`#token=...`), which the UI stores in `sessionStorage`. The API refuses non-loopback bind addresses. The explorer shows collector health, gaps, the detected incident with evidence links, and a triage workflow for notes and status changes. See [docs/LOOPBACK_API.md](docs/LOOPBACK_API.md) for routes, filters, cursor pagination, error format and security details, and [docs/DETECTION_RULES.md](docs/DETECTION_RULES.md) for rule semantics and scoring.
 
 ## Verify
 
@@ -60,6 +68,7 @@ python3 tools/check_docs.py
 | [Roadmap](docs/ROADMAP.md) | Phase gates from collection to detection and release |
 | [Repository structure](docs/REPOSITORY_STRUCTURE.md) | Component boundaries and engineering standards |
 | [Local benchmark baseline](docs/BENCHMARKS.md) | Repro harness, measured Linux baseline and limits of local SQLite measurements |
+| [Changelog](CHANGELOG.md) | `0.1.0-alpha.1` changes, scope and known limitations |
 | [Testing strategy](docs/TESTING_STRATEGY.md) | Reproducible evidence and proposed performance budgets |
 
 See [contribution guidelines](CONTRIBUTING.md) and the [MIT license](LICENSE).

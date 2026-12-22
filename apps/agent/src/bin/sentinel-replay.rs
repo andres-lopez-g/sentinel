@@ -21,6 +21,18 @@ const LOGON_SUCCESS_TEMPLATE: &str =
 const LOGON_FAILURE_TEMPLATE: &str =
     include_str!("../../../../crates/protocol/tests/fixtures/4625.xml");
 
+const USAGE: &str = "\
+usage: sentinel-replay --database FILE [--generation NAME] --demo | --linux-demo | FILE.xml... [--help] [--version]
+
+--database defaults to sentinel.db.
+--demo generates a fresh synthetic Windows dataset (successful/failed logons
+and a failed-burst-then-success sequence) covering the last few hours.
+--linux-demo generates an equivalent synthetic dataset of OpenSSH journal
+records normalized through the Linux source parser.
+-h, --help     print this help to stdout and exit
+-V, --version  print version to stdout and exit";
+
+#[derive(Debug, PartialEq, Eq)]
 struct Options {
     database: PathBuf,
     generation: String,
@@ -29,24 +41,20 @@ struct Options {
     files: Vec<PathBuf>,
 }
 
-fn usage() {
-    eprintln!(
-        "usage: sentinel-replay --database FILE [--generation NAME] --demo | --linux-demo | FILE.xml...\n\
-         \n\
-         --demo generates a fresh synthetic Windows dataset (successful/failed logons\n\
-         and a failed-burst-then-success sequence) covering the last few hours.\n\
-         --linux-demo generates an equivalent synthetic dataset of OpenSSH journal\n\
-         records normalized through the Linux source parser."
-    );
+#[derive(Debug, PartialEq, Eq)]
+enum Parsed {
+    Run(Options),
+    Help,
+    Version,
 }
 
-fn options() -> Result<Options, String> {
+fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> {
     let mut database = PathBuf::from("sentinel.db");
     let mut generation: Option<String> = None;
     let mut demo = false;
     let mut linux_demo = false;
     let mut files = Vec::new();
-    let mut args = env::args().skip(1);
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--database" => {
@@ -58,10 +66,8 @@ fn options() -> Result<Options, String> {
             }
             "--demo" => demo = true,
             "--linux-demo" => linux_demo = true,
-            "--help" | "-h" => {
-                usage();
-                return Err("help".to_string());
-            }
+            "--help" | "-h" => return Ok(Parsed::Help),
+            "--version" | "-V" => return Ok(Parsed::Version),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             path => files.push(PathBuf::from(path)),
         }
@@ -75,13 +81,13 @@ fn options() -> Result<Options, String> {
     }
     let generation =
         generation.unwrap_or_else(|| format!("demo-{}", Utc::now().timestamp_millis()));
-    Ok(Options {
+    Ok(Parsed::Run(Options {
         database,
         generation,
         demo,
         linux_demo,
         files,
-    })
+    }))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -369,18 +375,20 @@ fn linux_demo_entries(now: DateTime<Utc>, generation: &str) -> Vec<(JournalEntry
 }
 
 fn main() -> ExitCode {
-    let options = match options() {
-        Ok(options) => options,
+    let options = match parse_args(env::args().skip(1)) {
+        Ok(Parsed::Run(options)) => options,
+        Ok(Parsed::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Parsed::Version) => {
+            println!("sentinel-replay {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         Err(message) => {
-            if message != "help" {
-                eprintln!("sentinel-replay: {message}");
-                usage();
-            }
-            return if message == "help" {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            };
+            eprintln!("sentinel-replay: {message}");
+            eprintln!("{USAGE}");
+            return ExitCode::FAILURE;
         }
     };
     let mut store = match Store::open(&options.database) {
@@ -509,6 +517,45 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn cli_parses_help_version_and_replay_modes() {
+        assert_eq!(parse_args(args(&["--help"])).unwrap(), Parsed::Help);
+        assert_eq!(parse_args(args(&["-h"])).unwrap(), Parsed::Help);
+        assert_eq!(parse_args(args(&["--version"])).unwrap(), Parsed::Version);
+        assert_eq!(parse_args(args(&["-V"])).unwrap(), Parsed::Version);
+
+        let Parsed::Run(options) = parse_args(args(&[
+            "--database",
+            "demo.db",
+            "--generation",
+            "lab-2",
+            "--linux-demo",
+        ]))
+        .unwrap() else {
+            panic!("expected run options");
+        };
+        assert_eq!(options.database, PathBuf::from("demo.db"));
+        assert_eq!(options.generation, "lab-2");
+        assert!(options.linux_demo);
+        assert!(!options.demo);
+
+        assert!(parse_args(args(&[]))
+            .unwrap_err()
+            .contains("provide --demo"));
+        assert!(parse_args(args(&["--demo", "--linux-demo"]))
+            .unwrap_err()
+            .contains("choose only one"));
+        assert!(parse_args(args(&["--bogus"]))
+            .unwrap_err()
+            .contains("unknown option"));
+        assert!(USAGE.contains("--version"));
+        assert!(USAGE.contains("--help"));
+    }
 
     #[test]
     fn demo_dataset_parses_and_contains_investigation_sequence() {
