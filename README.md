@@ -1,20 +1,50 @@
 # Sentinel
 
-Sentinel is a planned, self-hosted security information and event management platform for Windows and Linux. The first release will help an analyst answer a concrete question: **which Windows logons succeeded or failed, on which endpoint, and was collection healthy at the time?**
+Sentinel is a self-hosted security information and event management platform for Windows and Linux. The first release helps an analyst answer a concrete question: **which Windows logons succeeded or failed, on which endpoint, and was collection healthy at the time?**
 
-**Status · Phase 1 in progress on the [single-host profile](docs/LOCAL_PROFILE.md).** The design remains the reviewed baseline. Working today: `crates/protocol` (v1 event model, validation, Windows 4624/4625 XML parser), `crates/agent-core` (WAL SQLite spool, atomic bookmarks, source generations, gap accounting, retention), `crates/windows-source` (Event Log pull subscription and channel health) and `apps/agent` (the local collector loop). See [agent operations](docs/AGENT_OPERATIONS.md) for the current runtime contract. Installation packages, the browser UI and measured performance will accompany working releases.
+**Status · Phase 1 local profile.** Working today on Linux and Windows builds:
+
+- `crates/protocol` — v1 event model, validation and Windows 4624/4625 XML parser.
+- `crates/agent-core` — WAL SQLite spool, atomic bookmarks, source generations, gap accounting, retention, and filtered keyset queries with evidence detail.
+- `crates/windows-source` — Windows Event Log pull subscription and channel health (native Windows code is compiled in Windows CI).
+- `apps/agent` — local collector loop plus the cross-platform `sentinel-replay` demo/fixture tool.
+- `apps/api` + `apps/web` — loopback HTTP API with bearer-token auth, request IDs and an embedded analyst explorer.
+
+Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, the Linux journal collector, detection/incidents and measured performance budgets. See [agent operations](docs/AGENT_OPERATIONS.md) and [loopback API](docs/LOOPBACK_API.md) for what the code does today.
+
+## Quick start (synthetic demo)
+
+```bash
+# Generate 33 synthetic logon events for the last ~10 hours, no Windows needed
+cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --demo
+
+# Start the loopback API and embedded explorer; open the printed URL
+cargo run -p sentinel-api -- --database sentinel.db
+```
+
+The explorer URL contains a one-time token in the URL fragment (`#token=...`), which the UI stores in `sessionStorage`. The API refuses non-loopback bind addresses. See [docs/LOOPBACK_API.md](docs/LOOPBACK_API.md) for routes, filters, cursor pagination, error format and security details.
+
+## Verify
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+python3 tools/check_docs.py
+```
 
 | Read first | Decision it supports |
 | --- | --- |
 | [Project vision](docs/PROJECT_VISION.md) | Audience, release scope and evidence for the portfolio |
 | [Local profile](docs/LOCAL_PROFILE.md) | Why the first release has one host and no server |
-| [Agent operations](docs/AGENT_OPERATIONS.md) | Current collector CLI, identity and channel prerequisites |
+| [Agent operations](docs/AGENT_OPERATIONS.md) | Current collector CLI, replay tool, identity and channel prerequisites |
+| [Loopback API](docs/LOOPBACK_API.md) | Implemented local HTTP routes, explorer, auth and retention behavior |
 | [Requirements and MVP acceptance](docs/REQUIREMENTS.md) | What a Windows pilot must demonstrate |
 | [Architecture](docs/ARCHITECTURE.md) and [technology choices](docs/TECH_STACK.md) | Trust boundaries, delivery and operating costs |
 | [Threat model](docs/THREAT_MODEL.md) | Which claims an analyst can trust |
-| [Data model](docs/DATA_MODEL.md) and [API contract](docs/API_SPECIFICATION.md) | Event identity, durable receipts and analyst access |
+| [Data model](docs/DATA_MODEL.md) and [API contract](docs/API_SPECIFICATION.md) | Event identity, durable receipts and fleet analyst access |
 | [Roadmap](docs/ROADMAP.md) | Phase gates from collection to detection and release |
 | [Repository structure](docs/REPOSITORY_STRUCTURE.md) | Component boundaries and engineering standards |
 | [Testing strategy](docs/TESTING_STRATEGY.md) | Reproducible evidence and proposed performance budgets |
 
-Review the Windows scope, delivery contract and acceptance matrix together before approving Phase 1. See [contribution guidelines](CONTRIBUTING.md) and the [MIT license](LICENSE).
+See [contribution guidelines](CONTRIBUTING.md) and the [MIT license](LICENSE).
