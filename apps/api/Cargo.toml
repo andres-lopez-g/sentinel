@@ -1,0 +1,22 @@
+[package]
+name = "sentinel-api"
+version = "0.1.0"
+description = "Loopback query API and analyst explorer for Sentinel"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
+sentinel-agent-core = { path = "../../crates/agent-core" }
+sentinel-protocol = { path = "../../crates/protocol" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

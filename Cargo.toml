@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "apps/agent",
+    "apps/api",
     "crates/agent-core",
     "crates/protocol",
     "crates/windows-source",
