@@ -168,11 +168,15 @@ The example above is abbreviated and shows the post-expiry shape for a migrated 
 
 ## Explorer features
 
-- Health cards and gap table refresh automatically every 5 seconds while the tab is visible; events refresh on demand and the incident list refreshes with the polling loop.
-- An incidents table shows severity, risk score, status, host, account and update time. Opening an incident shows its alerts, score components, evidence links (which open the linked event detail), and the append-only timeline. Analysts can append notes and apply guarded status transitions from the dialog.
-- Filters cover occurrence window, code (`4624`/`4625` for Windows, `1001`/`1002` for Linux SSH), outcome, account, source IP, generation and page size. Results preserve filters and use keyset cursors for "Cargar más".
-- Row selection opens a native `<dialog>` with the normalized event and raw payload evidence; rows are keyboard accessible and updates are announced through `aria-live`.
-- Current page can be exported as CSV or JSON in the browser.
+The embedded explorer is documented in [UI.md](UI.md), including its design tokens, Hallmark-based design decisions and preview commands.
+
+- The header reports collector connection state with refresh and 5-second auto-refresh controls. The health band, gaps table and incident list refresh with the polling loop while the tab is visible; events refresh on demand.
+- Health is presented as a compact metric band (collector state, source, active generation, last record ID, stored facts, compressed raw bytes, open gaps and API version). The gaps table appears only when gap records exist.
+- An incidents table shows severity, risk score, status, host, account, alert count and update time. Opening an incident shows its alerts, score components, evidence links (which open the linked event detail), and the append-only timeline. Analysts can append notes and apply guarded status transitions from the dialog.
+- Filters cover occurrence window, code (`4624`/`4625` for Windows, `1001`/`1002` for Linux SSH), outcome, account, source IP, generation and page size. The filter panel is collapsible, filter state is mirrored in the URL query string, and results preserve filters through keyset cursors for "Cargar más".
+- Selecting a row or its detail button opens a native `<dialog>` with the normalized event and raw payload evidence; rows are keyboard accessible and updates are announced through `aria-live`. On narrow screens data rows restack as labelled blocks.
+- The suppressions section lists `GET /api/v1/suppressions`, creates time-boxed records through `POST /api/v1/suppressions` (local expiry is converted to UTC RFC 3339), and revokes active records through `DELETE /api/v1/suppressions/{id}` with confirmation. Existing alerts and evidence are unaffected.
+- The current event page can be exported as CSV or JSON in the browser.
 
 ## Synthetic replay tool
 
