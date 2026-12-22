@@ -17,8 +17,9 @@ cargo build --release -p sentinel-agent -p sentinel-api
 
 # 2. Install binaries
 install -d /usr/local/bin
-install -m 0755 target/release/sentinel-agent /usr/local/bin/sentinel-agent
-install -m 0755 target/release/sentinel-api   /usr/local/bin/sentinel-api
+install -m 0755 target/release/sentinel-agent  /usr/local/bin/sentinel-agent
+install -m 0755 target/release/sentinel-api    /usr/local/bin/sentinel-api
+install -m 0755 target/release/sentinel-backup /usr/local/bin/sentinel-backup
 
 # 3. Create the dedicated, non-login service account
 useradd --system --no-create-home --home-dir /var/lib/sentinel \
@@ -79,12 +80,15 @@ cp -a /var/lib/sentinel/sentinel.db* /var/backups/sentinel/
 systemctl start sentinel-agent.service sentinel-api.service
 ```
 
-If `sqlite3` is available, an online backup avoids stopping the services (it also captures committed WAL content without copying `-wal`/`-shm`):
+To avoid stopping the services, use `sentinel-backup`. It takes a consistent snapshot through SQLite's online backup API while the collector and API keep the database open in WAL mode:
 
 ```bash
-sudo -u sentinel sqlite3 /var/lib/sentinel/sentinel.db \
-  ".backup '/var/backups/sentinel/sentinel-$(date +%F).db'"
+install -d -m 0700 -o sentinel -g sentinel /var/backups/sentinel
+sudo -u sentinel sentinel-backup --database /var/lib/sentinel/sentinel.db \
+  --output "/var/backups/sentinel/sentinel-$(date +%F).db"
 ```
+
+The backup does not include `sentinel.db.token`. See [BACKUP_RESTORE.md](../../docs/BACKUP_RESTORE.md) for verification, restore and retention details.
 
 Keep backups restricted (`0700` directory): they contain raw logon evidence and the token if you copied `sentinel.db.token`.
 

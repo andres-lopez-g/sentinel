@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Duration, Utc};
-use sentinel_agent_core::{Admission, Store, FACT_RETENTION_DAYS};
+use sentinel_agent_core::{Admission, Store, StoreError, FACT_RETENTION_DAYS};
 use sentinel_protocol::parse_event_xml;
 
 struct TempDb {
@@ -267,4 +267,136 @@ fn opening_an_older_database_adds_fact_columns() {
         detail.normalized.unwrap().user.name.as_deref(),
         Some("sample-user")
     );
+}
+
+fn burst_xml(
+    success: bool,
+    record_id: u64,
+    occurred: DateTime<Utc>,
+    user: &str,
+    ip: &str,
+) -> String {
+    let timestamp = occurred.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    if success {
+        fixture()
+            .replace(
+                "<EventRecordID>1729</EventRecordID>",
+                &format!("<EventRecordID>{record_id}</EventRecordID>"),
+            )
+            .replace("2026-01-10T15:04:05.123456700Z", &timestamp)
+            .replace("sample-user", user)
+            .replace(
+                "<Data Name=\"IpAddress\">192.0.2.14</Data>",
+                &format!("<Data Name=\"IpAddress\">{ip}</Data>"),
+            )
+    } else {
+        std::fs::read_to_string(format!(
+            "{}/../protocol/tests/fixtures/4625.xml",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+        .replace(
+            "<EventRecordID>1730</EventRecordID>",
+            &format!("<EventRecordID>{record_id}</EventRecordID>"),
+        )
+        .replace("2026-01-10T15:06:11.5000000Z", &timestamp)
+        .replace("bad-user", user)
+        .replace(
+            "<Data Name=\"IpAddress\">-</Data>",
+            &format!("<Data Name=\"IpAddress\">{ip}</Data>"),
+        )
+    }
+}
+
+#[test]
+fn backup_creates_independent_consistent_snapshot() {
+    let db = TempDb::new();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let backup_dir = std::env::temp_dir().join(format!(
+        "sentinel-store-backup-{}-{nanos}",
+        std::process::id()
+    ));
+    let destination = backup_dir.join("nested").join("sentinel-backup.db");
+    let cleanup = DirCleanup(backup_dir.clone());
+
+    let mut store = Store::open(&db.path).unwrap();
+    let base = "2026-01-10T15:00:00Z".parse::<DateTime<Utc>>().unwrap();
+    for step in 0..5 {
+        let occurred = base + Duration::seconds(step);
+        let xml = burst_xml(false, 100 + step as u64, occurred, "j.doe", "203.0.113.45");
+        let event = parse_event_xml(&xml, "lab-1").unwrap();
+        assert_eq!(
+            store.admit(&event, &xml, occurred).unwrap(),
+            Admission::Inserted
+        );
+    }
+    let success_at = base + Duration::minutes(9);
+    let xml = burst_xml(true, 200, success_at, "j.doe", "203.0.113.45");
+    let event = parse_event_xml(&xml, "lab-1").unwrap();
+    store.admit(&event, &xml, success_at).unwrap();
+    let gap_id = store
+        .record_gap("stale_bookmark", Some(200), Some(3), success_at)
+        .unwrap();
+    store
+        .resolve_gap(gap_id, success_at + Duration::seconds(1))
+        .unwrap();
+
+    let before = store.health().unwrap();
+    let incidents_before = store.incidents(10).unwrap();
+    let alerts_before = store.alerts(None, 10).unwrap();
+    assert_eq!(before.fact_count, 6);
+    assert_eq!(incidents_before.len(), 1);
+    assert_eq!(alerts_before.len(), 1);
+
+    store.backup_to(&destination).unwrap();
+
+    let connection = rusqlite::Connection::open(&destination).unwrap();
+    let integrity: String = connection
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+    drop(connection);
+
+    let duplicate = store.backup_to(&destination).unwrap_err();
+    assert!(matches!(duplicate, StoreError::Conflict(_)));
+    let same_file = store.backup_to(&db.path).unwrap_err();
+    assert!(matches!(same_file, StoreError::InvalidInput(_)));
+    drop(store);
+
+    // The snapshot must stand on its own after the original database is gone.
+    std::fs::remove_file(&db.path).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let mut path = db.path.clone().into_os_string();
+        path.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(path));
+    }
+    assert!(!db.path.exists());
+
+    let restored = Store::open(&destination).unwrap();
+    let after = restored.health().unwrap();
+    assert_eq!(after, before);
+    let incidents_after = restored.incidents(10).unwrap();
+    assert_eq!(incidents_after.len(), incidents_before.len());
+    assert_eq!(incidents_after[0].id, incidents_before[0].id);
+    assert_eq!(incidents_after[0].account, "j.doe");
+    let alerts_after = restored.alerts(None, 10).unwrap();
+    assert_eq!(alerts_after.len(), alerts_before.len());
+    assert_eq!(
+        restored.raw_event("lab-1", "200").unwrap().as_deref(),
+        Some(xml.as_str())
+    );
+    assert_eq!(restored.bookmark().unwrap(), None);
+    drop(restored);
+    drop(cleanup);
+}
+
+struct DirCleanup(PathBuf);
+
+impl Drop for DirCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
