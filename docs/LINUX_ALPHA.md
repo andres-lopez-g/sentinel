@@ -1,0 +1,251 @@
+# Linux alpha (`0.1.0-alpha.1`)
+
+This page defines the functional scope, prerequisites, verification evidence, security rules and known limits of the Linux single-host alpha. It builds on the local-only model in [LOCAL_PROFILE.md](LOCAL_PROFILE.md): one machine, one SQLite spool, one loopback interface and no central server. The release line is `0.1.0-alpha.1`; `/api/v1/health` reports the crate version compiled into the API binary (`0.1.0` on the evidence commit).
+
+## Scope
+
+### Included in the Linux alpha
+
+- **journald/OpenSSH collector** (`sentinel-agent`): reads `sshd` and `sshd-session` messages from the systemd journal using `journalctl -o json`, maps `Accepted ...` to code `1001` and `Failed ...` to code `1002` on host OS `linux`, and ignores non-authentication messages. See [LINUX_COLLECTOR.md](LINUX_COLLECTOR.md) for the full mapping and parser contract.
+- **Cursor, generations and gaps**: starts at the current journal tail on a fresh database, persists the journal `__CURSOR` atomically with every admitted fact, resumes after restart, and starts a new source generation with a `stale_bookmark` gap when a cursor is no longer accepted. Continuous mode retries journal failures instead of exiting; `--once` records the gap and exits nonzero.
+- **Journal health**: checks global journal coverage (`--min-coverage-hours`, default 24) and silence (`--max-silence-hours`, default 24), recording `journal_coverage_low` and `journal_silence` gaps independently of read failures and deduplicating them per reason and interval.
+- **Detection and incidents**: evaluates the two versioned authentication rules (`auth_failure_burst_then_success` and `auth_failure_burst`) for Windows `4624`/`4625` and Linux `1001`/`1002`, scores alerts, groups alerts into incidents, and supports notes, status transitions, timeline history and time-boxed suppressions. See [DETECTION_RULES.md](DETECTION_RULES.md).
+- **Loopback API and explorer** (`sentinel-api`): loopback-only listener on `127.0.0.1:8787` by default, bearer-token authentication on `/api/v1/*`, token file mode `0600`, embedded analyst explorer at `/`, security headers on static responses, event filters and evidence detail, incident triage, and API routes for rules, alerts and suppressions. See [LOOPBACK_API.md](LOOPBACK_API.md).
+- **Backup and restore**: `sentinel-backup` writes a consistent SQLite online snapshot while the collector or API keeps the database open in WAL mode, verifies file integrity and excludes the API token. Restore steps and retention guidance are in [BACKUP_RESTORE.md](BACKUP_RESTORE.md).
+- **Hardened systemd units**: `packaging/systemd/sentinel-agent.service` and `sentinel-api.service` run as the unprivileged `sentinel` user, grant journal read access through `SupplementaryGroups=systemd-journal`, and apply filesystem, capability, namespace and syscall hardening. Installation and verification steps are in [packaging/systemd/README.md](../packaging/systemd/README.md).
+- **Local benchmark** (`sentinel-bench`): deterministic synthetic spool run measuring admission throughput, explorer query latency, database bytes and health counters. The measured Linux baseline is in [BENCHMARKS.md](BENCHMARKS.md).
+- **Repeatable smoke script** (`scripts/linux-alpha-smoke.sh`): exercises the release binaries deterministically with synthetic replay, API, backup, benchmark and a fake `journalctl`; `--live-journal` additionally exercises the real journald/logger path end to end.
+
+### Out of scope for this alpha
+
+- Clean Windows VM installation, service packaging, privilege matrix, channel sizing/rollover and Windows ACL hardening; Windows code is covered by the existing CI build/tests, not by this Linux evidence.
+- Fleet ingestion, PostgreSQL, Compose deployment, mTLS, heartbeats, server-side multi-analyst identity, TLS or any non-loopback listener.
+- Advanced telemetry and detection: process/network/audit/eBPF sources, sensitive-execution or elevation-file rules, and additional authentication rule families.
+- Clean-host systemd installation, `systemd-analyze verify` and N−1 upgrade/rollback rehearsal; the units ship hardened but are not installed or verified on a clean host by this work.
+- Live journald rotation, vacuum and retention transitions against a running `sshd` service, reboot/cursor-loss drills at scale, non-systemd `auth.log` tailing and non-OpenSSH SSH daemons. The live smoke injects OpenSSH-shaped messages with `logger -t sshd`; it does not start `sshd`.
+- A suppression management screen in the explorer: suppression endpoints exist and are tested in the API, but the current explorer does not include a dedicated suppression UI; use the API or another client until it is added.
+- A scheduled SQLite retention/vacuum job, backup scheduling, backup encryption/compression/upload or off-host replication. `agent-core` has the retention/rollup/vacuum path and tests, but the alpha binaries do not run it on a timer.
+- Token rotation UI or per-analyst identities; rotation is an operator file operation described below.
+
+## Requirements
+
+| Requirement | Details |
+| --- | --- |
+| Operating system | Linux booted with systemd and journald. Verified on CachyOS with systemd journal; other distributions are not yet in the verification matrix. |
+| OpenSSH logging | OpenSSH authentication messages must reach the journal with `SYSLOG_IDENTIFIER` `sshd` or `sshd-session` (the default on current systemd distributions when `sshd` logs to syslog/journald). |
+| Journal permissions | The collector identity must be able to read the journal without root: add the service user to `systemd-journal` (the unit also sets `SupplementaryGroups=systemd-journal`) or grant an equivalent ACL. Verify with `journalctl --no-pager -o json -n 1` as that user. |
+| Binaries | `sentinel-agent`, `sentinel-api`, `sentinel-backup` for deployment; `sentinel-replay`, `sentinel-bench` for demo and verification. The smoke script expects all five in `SENTINEL_BIN_DIR` (default `target/release`). |
+| Runtime tools | `journalctl` for the agent; `curl` and `python3` for the smoke script; `logger` (or equivalent syslog writer) for `--live-journal`. The explorer is embedded in `sentinel-api` and needs no Node.js runtime or frontend server. |
+| Storage | A writable state directory owned by the service user (`/var/lib/sentinel` with mode `0700` for the systemd units). Keep free space for the SQLite database plus `-wal`/`-shm` sidecars and backups. |
+
+### Relevant flags and defaults
+
+| Binary | Flag | Default | Notes |
+| --- | --- | --- | --- |
+| `sentinel-agent` | `--database FILE` | `sentinel.db` | SQLite spool path. |
+| `sentinel-agent` | `--generation NAME` | `local-1` | Used only when creating source state; an existing database keeps its generation. |
+| `sentinel-agent` | `--timeout-ms N` | `1000` | Poll/retry interval in continuous mode; must be positive. |
+| `sentinel-agent` | `--once` | off | Run one poll, then exit; journal failure exits nonzero after recording the gap. |
+| `sentinel-agent` | `--journalctl PATH` | `journalctl` | Override the executable, for tests or a wrapper; Linux only. |
+| `sentinel-agent` | `--min-coverage-hours N` | `24` | Require global journal history at or before `now - N` hours; `0` disables. |
+| `sentinel-agent` | `--max-silence-hours N` | `24` | Degrade when the newest global journal entry is older than `N` hours; `0` disables. |
+| `sentinel-agent` | `--health-interval-seconds N` | `60` | Interval between health checks in continuous mode; must be positive. |
+| `sentinel-api` | `--database FILE` | `sentinel.db` | SQLite spool to serve; the default token path is `<database>.token`. |
+| `sentinel-api` | `--bind ADDR:PORT` | `127.0.0.1:8787` | Must be a loopback address; non-loopback binds are rejected. |
+| `sentinel-api` | `--token-file FILE` | `<database>.token` | Bearer token file; created if missing and restricted to mode `0600` on Unix. |
+| `sentinel-backup` | `--database FILE` / `--output FILE` | `sentinel.db` / required | Source must exist; output must not exist or resolve to the source. |
+| `sentinel-bench` | `--database FILE` | `sentinel-bench.db` | Must be a fresh path. |
+| `sentinel-bench` | `--events N` / `--query-iterations N` / `--json` | `10000` / `200` / off | `--json` prints one compact JSON summary line. |
+
+## Quickstart
+
+Run from the repository root. The commands below use `target/release`; if you set a shared `CARGO_TARGET_DIR`, point `SENTINEL_BIN_DIR` at its `release` directory.
+
+```bash
+# 1. Build the Linux binaries (release profile)
+cargo build --release -p sentinel-agent --bins -p sentinel-api
+
+# 2. Replay the synthetic Linux demo (21 OpenSSH events, one critical incident)
+./target/release/sentinel-replay --linux-demo --database /tmp/sentinel-demo.db
+
+# 3. Start the loopback API and embedded explorer
+./target/release/sentinel-api \
+  --database /tmp/sentinel-demo.db \
+  --bind 127.0.0.1:8787 \
+  --token-file /tmp/sentinel-demo.db.token
+# Open the printed http://127.0.0.1:8787/#token=... URL in a local browser, or:
+curl -s -H "Authorization: Bearer $(cat /tmp/sentinel-demo.db.token)" \
+  http://127.0.0.1:8787/api/v1/health
+
+# 4. Collect from the real journal (continuous, default 1 s poll)
+./target/release/sentinel-agent \
+  --database /tmp/sentinel-live.db --generation local-1 --timeout-ms 1000
+
+# Or run a single poll for a scheduler/smoke check
+./target/release/sentinel-agent --database /tmp/sentinel-live.db --once
+
+# 5. Install the hardened systemd units (requires root; see packaging/systemd/README.md)
+
+# 6. Take a consistent online backup (works while the API or agent is running)
+./target/release/sentinel-backup \
+  --database /tmp/sentinel-demo.db --output /tmp/sentinel-demo-backup.db
+
+# 7. Run a small reproducible local benchmark
+./target/release/sentinel-bench \
+  --database /tmp/sentinel-bench.db --events 200 --query-iterations 10 --json
+
+# 8. Run the deterministic smoke suite, then the opt-in live journal check
+SENTINEL_BIN_DIR="$PWD/target/release" scripts/linux-alpha-smoke.sh
+SENTINEL_BIN_DIR="$PWD/target/release" scripts/linux-alpha-smoke.sh --live-journal
+```
+
+`--live-journal` injects five `Failed password` and one `Accepted password` journal messages for a unique `alpha-smoke-<epoch>-<pid>` user from `203.0.113.45` with `logger -t sshd`. It verifies that `journalctl` exposes them with `SYSLOG_IDENTIFIER=sshd`, runs the real continuous agent against the real journal, checks the facts and incident through `sentinel-api`, then stops the agent with `SIGTERM`. If `journalctl`/`logger` are missing, the journal is unreadable by the current user, or `logger -t sshd` does not yield `SYSLOG_IDENTIFIER=sshd`, it prints a clear `[skip]` line and exits successfully after the deterministic checks. The injected journal messages are left in journald because deleting journal entries needs root; the unique account name keeps later runs isolated.
+
+For a hosted install, follow [packaging/systemd/README.md](../packaging/systemd/README.md). It creates the `sentinel` user, installs the hardened units and verifies the journal permission as the service identity.
+
+## Verification evidence
+
+Evidence date: **2026-12-22**. Machine: host `cachyos-x8664`, CachyOS (Arch-derived) x86_64, kernel `7.3.9-1-cachyos`, user `uid=1000` without root, `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1`. Base commit `eebc50e`; release binaries were built with:
+
+```bash
+CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-alpha-smoke-target \
+  cargo build --release -p sentinel-agent --bins -p sentinel-api
+```
+
+### Executed checks
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Pass |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Pass |
+| `cargo test --workspace --all-targets` | Pass (workspace unit, contract and integration tests, including `apps/agent/tests/linux_agent.rs` on Linux) |
+| `python3 tools/check_docs.py` | Pass |
+| `bash -n scripts/linux-alpha-smoke.sh` | Pass; `shellcheck` is not installed on this host so it was not run |
+| `scripts/linux-alpha-smoke.sh` (default, fake `journalctl`) | `SMOKE OK` |
+| `scripts/linux-alpha-smoke.sh --live-journal` (real journald + `logger -t sshd`) | `SMOKE OK` |
+
+The existing CI workflows also run formatting, clippy and workspace tests on `ubuntu-latest` and `windows-latest` plus the docs link/JSON check; Windows was not built or verified locally for this evidence, as requested.
+
+### Real output: default deterministic smoke
+
+Command:
+
+```bash
+SENTINEL_BIN_DIR=/home/andresl/.cache/sentinel-alpha-smoke-target/release \
+  ./scripts/linux-alpha-smoke.sh
+```
+
+```text
+==> Replaying synthetic OpenSSH demo
+generation=smoke-linux admitted=21 duplicates=0 conflicts=0 failed=0 facts=21 open_gaps=0 alerts=1 incidents=1
+[ok] linux demo replay: admitted=21 facts=21 alerts=1 incidents=1
+==> Starting loopback API against demo database
+[ok] API ready at http://127.0.0.1:53777
+[ok] API token file mode 0600
+[ok] unauthenticated API request rejected with 401
+[ok] health reports source=linux.journal and fact_count=21
+[ok] events filter code=1002 account=j.doe returns 5 failures
+[ok] events filter code=1001 account=j.doe returns 1 success
+[ok] incidents list has one critical incident for edge-01/j.doe
+[ok] incident detail has one alert with 6 evidence links and roles
+[ok] GET / serves explorer HTML with security headers
+==> Taking consistent online backup while API is running
+backup=/tmp/sentinel-alpha-smoke.wfsvEY/backup.db facts=21 incidents=1 raw_bytes=5427
+[ok] backup snapshot passes integrity check and holds 21 facts
+[ok] demo API stopped
+==> Running local spool benchmark
+{"admit_ms":42.144,"alerts":0,"db_bytes":450560,"events":200,"events_per_second":4745.6,"fact_count":200,"incidents":0,"open_gaps":0,"query_iterations":10,"query_p50_ms":0.143,"query_p95_ms":0.18,"raw_bytes":179725}
+[ok] benchmark JSON reports 200 facts and no alerts
+==> Running sentinel-agent --once with fake journalctl
+[ok] fake-journal agent admitted 6 SSH facts and one incident
+SMOKE OK
+```
+
+The default smoke validates the replay output, API bearer enforcement (`401` without a token), token file mode `0600`, health (`source=linux.journal`, `fact_count=21`), event filters (`5` failures / `1` success for `j.doe`), the single critical incident for `edge-01`/`j.doe`, six evidence links with one `trigger` and five `failure` roles, explorer HTML and security headers, online backup output plus SQLite `PRAGMA integrity_check` and fact/alert/incident counts, benchmark JSON counts, and an agent `--once` run with a fake `journalctl` producing six facts (`1002` ×5, `1001` ×1), one alert, one incident, bookmark `c6`, no open gaps, and healthy global journal probes.
+
+### Real output: live journal smoke
+
+Command:
+
+```bash
+SENTINEL_BIN_DIR=/home/andresl/.cache/sentinel-alpha-smoke-target/release \
+  ./scripts/linux-alpha-smoke.sh --live-journal
+```
+
+```text
+==> Replaying synthetic OpenSSH demo
+generation=smoke-linux admitted=21 duplicates=0 conflicts=0 failed=0 facts=21 open_gaps=0 alerts=1 incidents=1
+[ok] linux demo replay: admitted=21 facts=21 alerts=1 incidents=1
+==> Starting loopback API against demo database
+[ok] API ready at http://127.0.0.1:48831
+[ok] API token file mode 0600
+[ok] unauthenticated API request rejected with 401
+[ok] health reports source=linux.journal and fact_count=21
+[ok] events filter code=1002 account=j.doe returns 5 failures
+[ok] events filter code=1001 account=j.doe returns 1 success
+[ok] incidents list has one critical incident for edge-01/j.doe
+[ok] incident detail has one alert with 6 evidence links and roles
+[ok] GET / serves explorer HTML with security headers
+==> Taking consistent online backup while API is running
+backup=/tmp/sentinel-alpha-smoke.4nvPtU/backup.db facts=21 incidents=1 raw_bytes=5427
+[ok] backup snapshot passes integrity check and holds 21 facts
+[ok] demo API stopped
+==> Running local spool benchmark
+{"admit_ms":41.58,"alerts":0,"db_bytes":450560,"events":200,"events_per_second":4810.1,"fact_count":200,"incidents":0,"open_gaps":0,"query_iterations":10,"query_p50_ms":0.143,"query_p95_ms":0.176,"raw_bytes":179725}
+[ok] benchmark JSON reports 200 facts and no alerts
+==> Running sentinel-agent --once with fake journalctl
+[ok] fake-journal agent admitted 6 SSH facts and one incident
+==> Live journal end-to-end verification (--live-journal)
+[ok] logger -t sshd emits SYSLOG_IDENTIFIER=sshd in the journal
+[ok] continuous sentinel-agent started before journal injection
+[ok] injected 5 failed and 1 accepted SSH journal entries for alpha-smoke-1797973844-207243
+[ok] live API ready at http://127.0.0.1:33381
+[ok] live sentinel-agent stopped with SIGTERM
+[ok] live health reports linux.journal facts and no gaps
+[ok] live API shows unique-user facts on real host and one incident
+[ok] live journal: user=alpha-smoke-1797973844-207243 host=cachyos-x8664 facts=6 failures=5 successes=1 incidents=1
+[note] injected journal entries are left in journald; the unique account name prevents collisions on later runs
+SMOKE OK
+```
+
+The live run confirmed that `logger -t sshd` writes `SYSLOG_IDENTIFIER=sshd` to the real journal, the real `sentinel-agent` continuous loop admitted all six unique-user facts on the real hostname `cachyos-x8664`, the real loopback API returned them with `linux.journal` health and one critical incident with six evidence links, and the stored bookmark/cursor path works against live journal cursors.
+
+### Evidence limitations
+
+- The default agent check uses a fake `journalctl` wrapper; it validates the binary, SQLite admission, bookmark, detection and health-probe path deterministically, not journald itself. The `--live-journal` run closes the gap for real journald writes and reads on this host.
+- The live run injects OpenSSH-format messages with `logger -t sshd` from an unprivileged account because `sshd` is installed but inactive on this machine and no root was assumed. It does not exercise a running `sshd` daemon, real SSH sessions, `sshd-session` from the real binary, or real `sshd` service restart.
+- The live smoke runs the agent with `--min-coverage-hours 0 --max-silence-hours 0` to avoid coupling the live assertion to this host's journal history; coverage/silence gaps are covered by unit/integration tests and by the deterministic fake-journal health probes, not by a live journal retention or silence transition.
+- Live journald rotation, vacuum and stale-cursor recovery against a real rotated journal were not exercised; the stale-cursor path is covered by `apps/agent/tests/linux_agent.rs`.
+- All evidence comes from one CachyOS machine, not a clean-host install or a distribution matrix. Systemd unit installation/hardening was not applied with root here; review the unit files and [packaging/systemd/README.md](../packaging/systemd/README.md) before deployment.
+
+## Security and operations
+
+- **Loopback only:** `sentinel-api` rejects any bind address outside `127.0.0.0/8` and `::1`. It has no TLS and no non-loopback mode. Do not expose `127.0.0.1:8787` through a reverse proxy, port-forward, container publish or firewall rule without adding authentication and transport security first. Use on-host access or local SSH port forwarding.
+- **Bearer token:** generate or load the token from `<database>.token` (or `--token-file`); permissions are enforced to `0600` on Unix, and a missing file is created with 256 bits of randomness. The token is accepted only in the `Authorization: Bearer` header; the explorer takes it from the URL fragment `#token=...` and keeps it in `sessionStorage`. The API startup log prints the one-time explorer URL once, so restrict who can read `journalctl -u sentinel-api`. Never commit, paste or copy the token into shared logs.
+- **Token rotation:** stop `sentinel-api`, delete the token file while the service is stopped, and start the API again; it creates a new token and prints a new one-time URL. Existing browser sessions must re-authenticate. The backup snapshot does not include the token, so restoring a database on another host requires a fresh token.
+- **Least privilege:** the systemd units run as the dedicated non-login `sentinel` user, never root. Journal read access comes from `SupplementaryGroups=systemd-journal`. The units drop capabilities (`CapabilityBoundingSet=`, `AmbientCapabilities=`), use `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `UMask=0077`, `StateDirectory=sentinel` mode `0700`, restricted address families (`AF_UNIX` for the agent, `AF_UNIX AF_INET AF_INET6` for the API) and a system-service syscall filter. Keep the state directory owned by `sentinel:sentinel` and do not loosen these settings without reviewing the journal socket and state-directory access.
+- **Backup and recovery:** take consistent snapshots with `sentinel-backup` rather than copying a live `sentinel.db`; it includes committed WAL frames and excludes the token. Store backups in a `0700` directory, protect them like the live database (raw event evidence and account names are present), apply storage encryption/access controls, keep dated copies off-host and periodically restore one into an isolated path to verify it. Stop the agent and API before a manual restore and remove stale `-wal`/`-shm` sidecars. See [BACKUP_RESTORE.md](BACKUP_RESTORE.md) for the full procedure.
+- **Health and gaps:** monitor `GET /api/v1/health` (`degraded_reason`, `open_gaps`, `fact_count`) and `GET /api/v1/gaps?open=1`. Keep journald persistent storage sized for at least the coverage horizon and your downtime; a rotated or vacuumed cursor produces a `stale_bookmark` gap and starts a new source generation, so evidence lost during downtime is not recoverable.
+- **Retention:** the store defines 30-day raw retention and 12-month fact retention with daily rollups and incremental vacuum, covered by unit tests, but this alpha does not ship a scheduled retention CLI or timer. Plan disk capacity, monitor database/`-wal` growth, and keep backups until scheduled retention exists.
+- **Reporting a problem:** collect `sentinel-agent`/`sentinel-api` journal logs, `/api/v1/health`, open gaps, binary versions and the redacted smoke output; do not publish tokens or raw production logs.
+
+## Upgrade and troubleshooting
+
+### Upgrade notes
+
+- Take and verify a backup before upgrading either binary. `Store::open` may apply schema migrations to an older database; keep the pre-upgrade copy until the upgraded instance has been checked.
+- Stop both services, install the new binaries and restart; the collector resumes from the persisted journal bookmark if the journal still accepts it. If the journal rotated past the cursor, expect a new generation and a `stale_bookmark` gap rather than silent history loss.
+- Verify `/api/v1/health` (source, generation, facts, version, gaps) and one incident/evidence view after the upgrade. There are no signed packages, release channels or automated N−1 upgrade jobs in this alpha.
+
+### Troubleshooting
+
+| Symptom / gap reason | Meaning | Action |
+| --- | --- | --- |
+| `stale_bookmark` | The persisted journal cursor was rejected, for example after journal rotation or vacuum. The collector starts a new generation at the current tail and leaves a `stale_bookmark` gap with an unknown loss count. | Expected after long downtime or aggressive journal retention. Inspect `GET /api/v1/gaps`, verify the new generation in health, and extend journal retention/reduce downtime if the gap is unexpected. The gap remains as historical loss. |
+| `journal_unavailable` | `journalctl` could not execute, exited nonzero (missing binary, `Permission denied`) or returned non-UTF-8 output. Continuous mode retries; `--once` exits nonzero after recording the gap. | Run `journalctl --no-pager -o json -n 1` as the service user; check `systemd-journal` membership/ACL, the binary path and unit hardening (`AF_UNIX`, journal paths). The gap resolves after a successful poll. |
+| `journal_parse_failed` | `journalctl -o json` output did not parse as NDJSON journal entries. | Check the installed `journalctl` output format and any `--journalctl` wrapper; capture a failing line. Fix the source and let the next successful poll resolve the gap. |
+| `journal_silence` | The newest global journal entry is missing or older than `--max-silence-hours`. | Check `systemd-journald`, persistent storage, time sync and the host clock; raise the threshold only if the host is intentionally quiet, or set it to `0` to disable the check. |
+| `journal_coverage_low` | The global journal has no entry at or before `now - --min-coverage-hours`. | The journal is too short for the configured horizon (new boot, small retention, vacuum). Increase journal retention or lower `--min-coverage-hours`; `0` disables the check. |
+| `401 unauthorized` from API | Missing or wrong bearer token, or token file changed. | Read `<database>.token` as the service user, use the `Authorization: Bearer` header, and check token mode `0600`. Rotate by stopping the API and deleting the token file if a new token is needed. |
+| API refuses to bind / startup failure | Bind address is not loopback, port is already in use, or token/database path is unwritable. | Keep `--bind` on `127.0.0.1:<free-port>`; check `ss -ltnp` for 8787, directory permissions and `sentinel-api` journal logs. |
+| Stale or missing events for `sshd` | OpenSSH is not logging to journald, or `SYSLOG_IDENTIFIER` differs from `sshd`/`sshd-session`. | Verify with `logger -t sshd "test"` and `journalctl --no-pager -o json -n 5 --identifier=sshd`. Configure OpenSSH/journald accordingly; non-OpenSSH daemons are not parsed yet. |
