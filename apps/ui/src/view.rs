@@ -1,9 +1,15 @@
 //! Rune view tree for the Sentinel native analyst console.
+//!
+//! The visual layer is a cold-slate liquid-glass console: an ambient mesh-gradient
+//! backdrop, frosted/refracted graphite glass panels and floating controls drawn by
+//! `rune-fx` through [`crate::gfx`], restrained chrome/gunmetal accents and crisp
+//! text on top of every glass surface.
 
 use rune::{
     Color, Cursor, Cx, El, ScrollSpec, TextEdit, col, el, hairline, row, spacer, text, text_input,
 };
 
+use crate::gfx;
 use crate::model::{
     AlertDetail, CODE_FILTERS, CaseEntry, EventDetail, EventSummary, Gap, Health, Incident,
     IncidentDetail, Suppression, format_bytes, format_utc, format_utc_short, opt,
@@ -31,21 +37,96 @@ pub const SCENES: &[(&str, SceneFn)] = &[
     ("connection-error", scene_connection_error),
 ];
 
+// ---------- effect helpers ----------
+
+fn fx(kind: u32, data: [f32; 4]) -> El {
+    rune::effect(kind).effect_data(data)
+}
+
+/// A frosted glass surface pinned to its parent's box, behind later children.
+fn glass_bg(style: f32, radius: f32, p: &Palette) -> El {
+    fx(gfx::LENS, [style, 0.0, 0.0, 0.0])
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(radius)
+        .effect_backdrop(true)
+        .effect_backdrop_bounded(true)
+        .effect_bleed(28.0)
+        .effect_fallback(p.surface)
+        .effect_fallback_border(1.0, p.border)
+}
+
+fn fluted_divider(p: &Palette) -> El {
+    fx(gfx::FLUTED, [5.0, 4.5, 0.35, 0.04])
+        .w(10.0)
+        .h_full()
+        .radius(5.0)
+        .effect_backdrop(true)
+        .effect_backdrop_bounded(true)
+        .effect_bleed(20.0)
+        .effect_fallback(p.surface_raised)
+}
+
+fn glass_wrap(input: El, radius: f32, p: &Palette) -> El {
+    el().w_full()
+        .min_w(0.0)
+        .shrink()
+        .radius(radius)
+        .child(glass_bg(gfx::LENS_FIELD, radius, p))
+        .child(input)
+}
+
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let p = palette();
-    let width = cx.window_size().0;
+    let (width, height) = cx.window_size();
     let compact = width < 1080.0;
     let content = match state.screen {
         Screen::Gate => gate_view(state, &p),
         Screen::Connected => connected_view(state, &p, width, compact),
     };
-    col()
+    let mut root = col()
         .key("app")
         .w_full()
         .h_full()
         .fill(p.bg)
-        .child(top_bar(state, &p, compact))
-        .child(content)
+        .child(
+            fx(gfx::MESH, [0.03, 0.08, 0.0, 0.0])
+                .absolute(0.0, 0.0)
+                .size(width, height)
+                .radius(0.0),
+        )
+        .child(
+            el().absolute(0.0, 0.0)
+                .size(width, height)
+                .fill(Color::TRANSPARENT)
+                .linear_gradient(
+                    std::f32::consts::PI,
+                    [
+                        (0.0, Color::TRANSPARENT),
+                        (0.72, p.bg.alpha(0.42)),
+                        (1.0, p.bg.alpha(0.72)),
+                    ],
+                ),
+        );
+    if state.screen == Screen::Gate {
+        let slab = if compact { 190.0 } else { 320.0 };
+        root = root
+            .child(
+                fx(gfx::FLUTED, [13.0, 10.0, 0.42, 0.06])
+                    .absolute(width - slab, 0.0)
+                    .size(slab, height)
+                    .radius(0.0)
+                    .effect_backdrop(true)
+                    .effect_backdrop_bounded(true)
+                    .effect_bleed(32.0)
+                    .effect_fallback(p.surface),
+            )
+            .child(
+                el().absolute(width - slab, 0.0)
+                    .size(1.0, height)
+                    .fill(p.accent.alpha(0.12)),
+            );
+    }
+    root.child(top_bar(state, &p, compact)).child(content)
 }
 
 // ---------- shared widgets ----------
@@ -53,27 +134,41 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
 fn button(key: impl Into<String>, label: impl Into<String>, primary: bool, p: &Palette) -> El {
     let key = key.into();
     let label = label.into();
-    let (fill, text_color, border) = if primary {
-        (p.accent, p.accent_fg, p.accent)
-    } else {
-        (p.surface_raised, p.text, p.border_strong)
-    };
-    let hover = if primary { p.accent_hover } else { p.hover };
-    el().key(key)
+    let mut button = el()
+        .key(key)
         .role("button")
         .label(label.clone())
         .focusable(true)
         .focus_ring(2.0, 2.0, p.accent)
         .cursor(Cursor::Pointer)
-        .h(32.0)
-        .px(12.0)
+        .h(34.0)
+        .px(14.0)
         .center()
-        .radius(6.0)
-        .fill(fill)
-        .border(1.0, border)
-        .hover_fill(hover)
-        .press_fill(if primary { p.accent } else { p.press })
-        .child(text(label).font(LABEL).color(text_color))
+        .radius(11.0);
+    if primary {
+        button = button
+            .fill(p.primary)
+            .border(1.0, Color::TRANSPARENT)
+            .shadow(4.0, 14.0, p.bg.alpha(0.45))
+            .hover_fill(p.primary_hover)
+            .press_fill(p.primary_press)
+            .child(
+                fx(gfx::CHROME, [gfx::CHROME_GUNMETAL, 1.15, 0.25, 1.0])
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .radius(11.0)
+                    .effect_fallback_border(1.0, p.accent),
+            )
+            .child(text(label).font(LABEL).color(p.text));
+    } else {
+        button = button
+            .fill(p.control)
+            .border_gradient(1.0, p.border_strong, p.border)
+            .shadow(3.0, 10.0, p.bg.alpha(0.25))
+            .hover_fill(p.hover)
+            .press_fill(p.press)
+            .child(text(label).font(LABEL).color(p.text));
+    }
+    button
 }
 
 fn ghost_button(key: impl Into<String>, label: impl Into<String>, p: &Palette) -> El {
@@ -85,10 +180,10 @@ fn ghost_button(key: impl Into<String>, label: impl Into<String>, p: &Palette) -
         .focusable(true)
         .focus_ring(2.0, 2.0, p.accent)
         .cursor(Cursor::Pointer)
-        .h(32.0)
-        .px(10.0)
+        .h(34.0)
+        .px(12.0)
         .center()
-        .radius(6.0)
+        .radius(11.0)
         .fill(Color::TRANSPARENT)
         .border(1.0, p.border)
         .hover_fill(p.hover)
@@ -101,10 +196,10 @@ fn badge(label: impl Into<String>, color: Color, soft: Color) -> El {
     row()
         .w_fit()
         .px(8.0)
-        .py(2.0)
-        .radius(5.0)
+        .py(2.5)
+        .radius(8.0)
         .fill(soft)
-        .border(1.0, color.alpha(0.35))
+        .border(1.0, color.alpha(0.30))
         .child(text(label).font(LABEL).color(color))
 }
 
@@ -114,10 +209,10 @@ fn banner(key: &'static str, message: &str, tone: Color, soft: Color, role: &'st
         .role(role)
         .label(message)
         .w_full()
-        .padding(10.0)
-        .radius(6.0)
+        .padding(11.0)
+        .radius(12.0)
         .fill(soft)
-        .border(1.0, tone.alpha(0.4))
+        .border(1.0, tone.alpha(0.35))
         .child(text(message).font(SMALL).color(tone).w_full().wrap())
 }
 
@@ -160,22 +255,22 @@ where
         .w_full()
         .min_w(0.0)
         .shrink()
-        .radius(6.0)
-        .fill(p.field)
+        .radius(10.0)
+        .fill(Color::TRANSPARENT)
         .border(1.0, p.border)
         .focus_ring(2.0, 1.0, p.accent)
         .on_edit(accessor);
     input = if single_line {
-        input.single_line().h(34.0).px(9.0)
+        input.single_line().h(34.0).px(10.0)
     } else {
-        input.min_h(72.0).padding(9.0)
+        input.min_h(76.0).padding(10.0)
     };
     col()
         .w_full()
-        .gap(4.0)
+        .gap(5.0)
         .min_w(0.0)
         .child(field_label(label, p))
-        .child(input)
+        .child(glass_wrap(input, 10.0, p))
 }
 
 fn labelled_single<F>(
@@ -200,10 +295,15 @@ fn brand(p: &Palette, show_subtitle: bool) -> El {
         .items_center()
         .shrink()
         .child(
-            el().size(28.0, 28.0)
-                .radius(7.0)
-                .fill(p.accent)
+            el().size(32.0, 32.0)
+                .radius(10.0)
                 .center()
+                .child(
+                    fx(gfx::CHROME, [gfx::CHROME_COOL, 0.0, 0.35, 1.0])
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .radius(10.0)
+                        .effect_fallback(p.accent),
+                )
                 .child(text("S").font(BRAND).color(p.accent_fg)),
         )
         .child(
@@ -218,22 +318,32 @@ fn brand(p: &Palette, show_subtitle: bool) -> El {
 }
 
 fn top_bar(s: &State, p: &Palette, compact: bool) -> El {
+    let radius = 18.0;
     let mut bar = row()
         .key("top-bar")
         .w_full()
-        .h(56.0)
-        .px(20.0)
-        .gap(14.0)
+        .h(58.0)
+        .px(if compact { 12.0 } else { 14.0 })
+        .gap(if compact { 10.0 } else { 12.0 })
         .items_center()
-        .fill(p.bg)
+        .radius(radius)
+        .fill(Color::TRANSPARENT)
+        .shadow(16.0, 44.0, p.bg.alpha(0.55))
+        .shadow_outside()
+        .child(glass_bg(gfx::LENS_PANEL, radius, p))
         .child(brand(p, !compact));
     if s.screen == Screen::Connected {
         let mut nav = row()
             .key("main-nav")
             .role("tablist")
             .label("Secciones")
-            .gap(2.0)
-            .items_center();
+            .gap(3.0)
+            .items_center()
+            .h(38.0)
+            .px(4.0)
+            .radius(14.0)
+            .fill(p.bg.alpha(0.24))
+            .border(1.0, p.border);
         for tab in [Tab::Incidents, Tab::Events, Tab::Suppressions] {
             let active = s.tab == tab;
             let key = match tab {
@@ -241,40 +351,35 @@ fn top_bar(s: &State, p: &Palette, compact: bool) -> El {
                 Tab::Events => "tab-events",
                 Tab::Suppressions => "tab-suppressions",
             };
-            nav = nav.child(
-                el().key(key)
-                    .role("tab")
-                    .label(tab.label())
-                    .checked(active)
-                    .focusable(true)
-                    .focus_ring(2.0, 2.0, p.accent)
-                    .cursor(Cursor::Pointer)
-                    .h(32.0)
-                    .px(11.0)
-                    .center()
-                    .radius(6.0)
-                    .fill(if active {
-                        p.accent_soft
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .border(
-                        1.0,
-                        if active {
-                            p.accent.alpha(0.4)
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                    )
-                    .hover_fill(if active { p.accent_soft } else { p.hover })
-                    .press_fill(p.press)
-                    .on_press(move |s: &mut State| s.set_tab(tab))
-                    .child(text(tab.label()).font(LABEL).color(if active {
-                        p.accent
-                    } else {
-                        p.text_secondary
-                    })),
-            );
+            let mut tab_el = el()
+                .key(key)
+                .role("tab")
+                .label(tab.label())
+                .checked(active)
+                .focusable(true)
+                .focus_ring(2.0, 2.0, p.accent)
+                .cursor(Cursor::Pointer)
+                .h(30.0)
+                .px(if compact { 10.0 } else { 13.0 })
+                .center()
+                .radius(11.0)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(if active { Color::TRANSPARENT } else { p.hover })
+                .press_fill(p.press)
+                .on_press(move |s: &mut State| s.set_tab(tab));
+            if active {
+                tab_el = tab_el.child(glass_bg(gfx::LENS_PILL, 11.0, p)).child(
+                    fx(gfx::CHROME, [gfx::CHROME_GUNMETAL, 0.9, 0.18, 1.0])
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .radius(11.0)
+                        .effect_fallback_border(1.0, p.accent.alpha(0.5)),
+                );
+            }
+            nav = nav.child(tab_el.child(text(tab.label()).font(LABEL).color(if active {
+                p.text
+            } else {
+                p.text_secondary
+            })));
         }
         let (status_text, tone, soft) = connection_pill(s, p);
         let auto_on = s.auto_refresh;
@@ -293,12 +398,12 @@ fn top_bar(s: &State, p: &Palette, compact: bool) -> El {
                     .label(format!("Estado de conexión: {status_text}"))
                     .w_fit()
                     .h(28.0)
-                    .px(9.0)
+                    .px(10.0)
                     .gap(6.0)
                     .items_center()
                     .radius(14.0)
                     .fill(soft)
-                    .border(1.0, tone.alpha(0.35))
+                    .border_gradient(1.0, tone.alpha(0.45), tone.alpha(0.18))
                     .child(el().size(7.0, 7.0).radius(3.5).fill(tone))
                     .child(text(status_text).font(LABEL).color(tone)),
             )
@@ -310,11 +415,11 @@ fn top_bar(s: &State, p: &Palette, compact: bool) -> El {
                     .focusable(true)
                     .focus_ring(2.0, 2.0, p.accent)
                     .cursor(Cursor::Pointer)
-                    .h(30.0)
-                    .px(9.0)
+                    .h(32.0)
+                    .px(10.0)
                     .gap(6.0)
                     .center_y()
-                    .radius(6.0)
+                    .radius(10.0)
                     .fill(if auto_on {
                         p.accent_soft
                     } else {
@@ -333,7 +438,7 @@ fn top_bar(s: &State, p: &Palette, compact: bool) -> El {
                     .on_press(|s: &mut State| s.auto_refresh = !s.auto_refresh)
                     .child(
                         el().size(11.0, 11.0)
-                            .radius(3.0)
+                            .radius(3.5)
                             .fill(if auto_on { p.accent } else { p.surface_raised })
                             .border(1.0, if auto_on { p.accent } else { p.border_strong }),
                     )
@@ -356,8 +461,9 @@ fn top_bar(s: &State, p: &Palette, compact: bool) -> El {
     col()
         .key("top-bar-wrap")
         .w_full()
+        .px(16.0)
+        .pt(14.0)
         .child(bar)
-        .child(hairline(p.border).w_full())
 }
 
 fn connection_pill(s: &State, p: &Palette) -> (String, Color, Color) {
@@ -388,8 +494,8 @@ fn gate_view(s: &State, p: &Palette) -> El {
         .w_full()
         .h(36.0)
         .px(10.0)
-        .radius(6.0)
-        .fill(p.field)
+        .radius(10.0)
+        .fill(Color::TRANSPARENT)
         .border(1.0, p.border)
         .focus_ring(2.0, 1.0, p.accent)
         .on_edit(|s: &mut State| &mut s.token_field);
@@ -397,29 +503,42 @@ fn gate_view(s: &State, p: &Palette) -> El {
         .key("gate-card")
         .w_full()
         .max_w(560.0)
-        .gap(14.0)
-        .padding(24.0)
-        .radius(10.0)
-        .fill(p.surface)
-        .border(1.0, p.border)
+        .gap(16.0)
+        .padding(28.0)
+        .radius(24.0)
+        .fill(Color::TRANSPARENT)
+        .shadow(28.0, 70.0, p.bg.alpha(0.62))
+        .shadow_outside()
+        .child(glass_bg(gfx::LENS_STRONG, 24.0, p))
         .child(
             row()
-                .gap(10.0)
+                .gap(12.0)
                 .items_center()
                 .child(
-                    el()
-                        .size(30.0, 30.0)
-                        .radius(7.0)
-                        .fill(p.accent)
+                    el().size(38.0, 38.0)
+                        .radius(12.0)
                         .center()
+                        .child(
+                            fx(gfx::CHROME, [gfx::CHROME_COOL, 0.0, 0.35, 1.0])
+                                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                                .radius(12.0)
+                                .effect_fallback(p.accent),
+                        )
                         .child(text("S").font(BRAND).color(p.accent_fg)),
                 )
                 .child(
-                    text("Conectar con Sentinel")
-                        .role("heading")
-                        .level(1)
-                        .font(TITLE)
-                        .color(p.text),
+                    col().gap(1.0).child(
+                        text("Conectar con Sentinel")
+                            .role("heading")
+                            .level(1)
+                            .font(TITLE)
+                            .color(p.text),
+                    )
+                    .child(
+                        text("Consola nativa de analista")
+                            .font(LABEL)
+                            .color(p.accent),
+                    ),
                 ),
         )
         .child(
@@ -450,14 +569,14 @@ fn gate_view(s: &State, p: &Palette) -> El {
         .child(
             col()
                 .w_full()
-                .gap(4.0)
+                .gap(5.0)
                 .child(field_label("Token Bearer", p))
-                .child(token_input),
+                .child(glass_wrap(token_input, 10.0, p)),
         )
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(10.0)
                 .items_center()
                 .child(button("gate-connect", "Conectar", true, p).on_press(|s: &mut State| {
                     s.connect_from_gate()
@@ -501,10 +620,10 @@ fn connected_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(health_section(s, p))
+        .child(health_section(s, p, compact))
         .children((!s.gaps.is_empty()).then(|| gaps_section(s, p)))
         .children(s.last_refresh_error.as_deref().map(|message| {
-            row().w_full().px(20.0).pt(6.0).child(banner(
+            row().w_full().px(16.0).pt(6.0).child(banner(
                 "refresh-error",
                 message,
                 p.danger,
@@ -515,17 +634,19 @@ fn connected_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .child(content)
 }
 
-fn health_section(s: &State, p: &Palette) -> El {
+fn health_section(s: &State, p: &Palette, compact: bool) -> El {
     let inner = match &s.health {
-        Some(health) => health_panel(health, p),
+        Some(health) => health_panel(health, p, compact),
         None => col()
             .key("health-loading")
             .role("status")
             .w_full()
-            .padding(14.0)
-            .radius(8.0)
-            .fill(p.surface)
-            .border(1.0, p.border)
+            .padding(if compact { 12.0 } else { 16.0 })
+            .radius(18.0)
+            .fill(Color::TRANSPARENT)
+            .shadow(14.0, 36.0, p.bg.alpha(0.35))
+            .shadow_outside()
+            .child(glass_bg(gfx::LENS_PANEL, 18.0, p))
             .gap(6.0)
             .child(
                 text("Salud del colector")
@@ -543,13 +664,13 @@ fn health_section(s: &State, p: &Palette) -> El {
     col()
         .key("health-section")
         .w_full()
-        .px(20.0)
-        .pt(12.0)
-        .pb(6.0)
+        .px(16.0)
+        .pt(if compact { 9.0 } else { 12.0 })
+        .pb(if compact { 4.0 } else { 6.0 })
         .child(inner)
 }
 
-fn health_panel(health: &Health, p: &Palette) -> El {
+fn health_panel(health: &Health, p: &Palette, compact: bool) -> El {
     let (status_text, tone, soft) = if health.degraded_reason.is_some() || health.open_gaps > 0 {
         ("Degradado", p.warning, p.warning_soft)
     } else {
@@ -577,7 +698,7 @@ fn health_panel(health: &Health, p: &Palette) -> El {
         .key("health-metrics")
         .w_full()
         .flex_wrap()
-        .gap(18.0)
+        .gap(if compact { 12.0 } else { 16.0 })
         .children([
             metric(
                 "metric-source",
@@ -657,11 +778,13 @@ fn health_panel(health: &Health, p: &Palette) -> El {
         .role("region")
         .label("Salud del colector")
         .w_full()
-        .padding(14.0)
-        .gap(11.0)
-        .radius(8.0)
-        .fill(p.surface)
-        .border(1.0, p.border)
+        .padding(if compact { 12.0 } else { 16.0 })
+        .gap(if compact { 9.0 } else { 12.0 })
+        .radius(18.0)
+        .fill(Color::TRANSPARENT)
+        .shadow(14.0, 36.0, p.bg.alpha(0.35))
+        .shadow_outside()
+        .child(glass_bg(gfx::LENS_PANEL, 18.0, p))
         .child(
             row()
                 .w_full()
@@ -679,12 +802,12 @@ fn health_panel(health: &Health, p: &Palette) -> El {
                     row()
                         .w_fit()
                         .h(26.0)
-                        .px(9.0)
+                        .px(10.0)
                         .gap(6.0)
                         .items_center()
                         .radius(13.0)
                         .fill(soft)
-                        .border(1.0, tone.alpha(0.35))
+                        .border_gradient(1.0, tone.alpha(0.42), tone.alpha(0.16))
                         .child(el().size(7.0, 7.0).radius(3.5).fill(tone))
                         .child(text(status_text).font(LABEL).color(tone)),
                 ),
@@ -703,7 +826,7 @@ fn metric(
     col()
         .key(key)
         .gap(2.0)
-        .min_w(120.0)
+        .min_w(112.0)
         .shrink()
         .child(text(label).font(LABEL).color(p.text_muted))
         .child(
@@ -720,14 +843,14 @@ fn gaps_section(s: &State, p: &Palette) -> El {
         .iter()
         .filter(|gap| gap.recovered_at.is_none())
         .count();
-    let mut list = col().w_full().gap(4.0);
+    let mut list = col().w_full().gap(5.0);
     for gap in &s.gaps {
         list = list.child(gap_row(gap, p));
     }
     col()
         .key("gaps-section")
         .w_full()
-        .px(20.0)
+        .px(16.0)
         .pt(4.0)
         .pb(6.0)
         .child(
@@ -736,11 +859,13 @@ fn gaps_section(s: &State, p: &Palette) -> El {
                 .role("region")
                 .label("Brechas de recolección")
                 .w_full()
-                .padding(14.0)
-                .gap(9.0)
-                .radius(8.0)
-                .fill(p.surface)
-                .border(1.0, p.warning.alpha(0.35))
+                .padding(16.0)
+                .gap(10.0)
+                .radius(18.0)
+                .fill(Color::TRANSPARENT)
+                .shadow(14.0, 36.0, p.bg.alpha(0.35))
+                .shadow_outside()
+                .child(glass_bg(gfx::LENS_PANEL, 18.0, p))
                 .child(
                     row()
                         .w_full()
@@ -787,6 +912,10 @@ fn gap_row(gap: &Gap, p: &Palette) -> El {
         .gap(12.0)
         .items_center()
         .flex_wrap()
+        .padding(10.0)
+        .radius(12.0)
+        .fill(p.card)
+        .border(1.0, p.border)
         .child(badge(gap.reason.clone(), p.warning, p.warning_soft))
         .child(
             text(format!(
@@ -801,6 +930,7 @@ fn gap_row(gap: &Gap, p: &Palette) -> El {
             .shrink()
             .truncate(),
         )
+        .child(spacer())
         .child(badge(
             if recovered { "Recuperada" } else { "Abierta" },
             if recovered { p.success } else { p.danger },
@@ -834,7 +964,7 @@ fn status_badge(status: &str, p: &Palette) -> El {
 
 fn incident_row(incident: &Incident, selected: bool, p: &Palette) -> El {
     let id = incident.id;
-    col()
+    let mut row_el = col()
         .key(format!("incident-row-{id}"))
         .role("option")
         .label(format!(
@@ -851,25 +981,34 @@ fn incident_row(incident: &Incident, selected: bool, p: &Palette) -> El {
         .focus_ring(2.0, 1.0, p.accent)
         .cursor(Cursor::Pointer)
         .w_full()
-        .gap(5.0)
-        .padding(10.0)
-        .radius(6.0)
-        .fill(if selected {
-            p.accent_soft
-        } else {
-            Color::TRANSPARENT
-        })
+        .gap(6.0)
+        .padding(12.0)
+        .radius(14.0)
+        .fill(if selected { Color::TRANSPARENT } else { p.card })
         .border(
             1.0,
             if selected {
-                p.accent.alpha(0.45)
-            } else {
                 Color::TRANSPARENT
+            } else {
+                p.border
             },
         )
-        .hover_fill(if selected { p.accent_soft } else { p.hover })
+        .hover_fill(if selected {
+            Color::TRANSPARENT
+        } else {
+            p.hover
+        })
         .press_fill(p.press)
-        .on_press(move |s: &mut State| s.select_incident(id))
+        .on_press(move |s: &mut State| s.select_incident(id));
+    if selected {
+        row_el = row_el.child(glass_bg(gfx::LENS_CARD, 14.0, p)).child(
+            el().pin(Some(0.0), Some(12.0), None, Some(12.0))
+                .w(2.5)
+                .radius(1.25)
+                .fill(p.accent),
+        );
+    }
+    row_el
         .child(
             row()
                 .w_full()
@@ -917,8 +1056,8 @@ fn incident_row(incident: &Incident, selected: bool, p: &Palette) -> El {
 }
 
 fn incidents_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
-    let pane_w = if compact { 320.0 } else { 390.0 };
     let _ = width;
+    let pane_w = if compact { 304.0 } else { 380.0 };
     let mut list = col()
         .key("incident-list")
         .w_full()
@@ -926,7 +1065,7 @@ fn incidents_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .padding(8.0)
-        .gap(4.0);
+        .gap(5.0);
     if s.incidents.is_empty() {
         list = list.child(empty_state(
             "incidents-empty",
@@ -950,13 +1089,15 @@ fn incidents_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .w(pane_w)
         .h_full()
         .min_h(0.0)
-        .radius(8.0)
-        .fill(p.surface)
-        .border(1.0, p.border)
+        .radius(20.0)
+        .fill(Color::TRANSPARENT)
+        .shadow(16.0, 40.0, p.bg.alpha(0.35))
+        .shadow_outside()
+        .child(glass_bg(gfx::LENS_PANEL, 20.0, p))
         .child(
             col()
                 .w_full()
-                .padding(14.0)
+                .padding(16.0)
                 .pb(8.0)
                 .gap(4.0)
                 .child(panel_title(
@@ -973,11 +1114,12 @@ fn incidents_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(12.0)
-        .px(20.0)
+        .gap(14.0)
+        .px(16.0)
         .pt(8.0)
-        .pb(16.0)
+        .pb(14.0)
         .child(left)
+        .child(fluted_divider(p))
         .child(right)
 }
 
@@ -1010,9 +1152,11 @@ fn incident_detail_pane(s: &State, p: &Palette) -> El {
         .h_full()
         .min_h(0.0)
         .min_w(0.0)
-        .radius(8.0)
-        .fill(p.surface)
-        .border(1.0, p.border);
+        .radius(20.0)
+        .fill(Color::TRANSPARENT)
+        .shadow(16.0, 40.0, p.bg.alpha(0.35))
+        .shadow_outside()
+        .child(glass_bg(gfx::LENS_PANEL, 20.0, p));
     if let Some(detail) = &s.incident_detail {
         let mut scroll = col()
             .key("incident-detail-scroll")
@@ -1020,8 +1164,8 @@ fn incident_detail_pane(s: &State, p: &Palette) -> El {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .padding(16.0)
-            .gap(14.0);
+            .padding(18.0)
+            .gap(16.0);
         scroll = scroll
             .child(incident_header(detail, s, p))
             .child(
@@ -1038,7 +1182,7 @@ fn incident_detail_pane(s: &State, p: &Palette) -> El {
             .child(
                 col()
                     .w_full()
-                    .gap(6.0)
+                    .gap(8.0)
                     .child(section_heading(
                         "Cronología",
                         Some("Historial append-only del expediente"),
@@ -1072,7 +1216,7 @@ fn incident_detail_pane(s: &State, p: &Palette) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .padding(16.0)
+                .padding(18.0)
                 .gap(10.0)
                 .child(banner(
                     "incident-error",
@@ -1102,6 +1246,7 @@ fn section_heading(title: &str, meta: Option<&str>, p: &Palette) -> El {
         .w_full()
         .gap(8.0)
         .items_center()
+        .child(el().w(3.0).h(12.0).radius(1.5).fill(p.accent))
         .child(
             text(title.to_string())
                 .role("heading")
@@ -1123,7 +1268,11 @@ fn incident_header(detail: &IncidentDetail, s: &State, p: &Palette) -> El {
     let mut header = col()
         .key("incident-header")
         .w_full()
-        .gap(8.0)
+        .gap(10.0)
+        .padding(16.0)
+        .radius(16.0)
+        .fill(p.card)
+        .border_gradient(1.0, p.border_strong, p.border)
         .child(
             row()
                 .w_full()
@@ -1169,7 +1318,7 @@ fn incident_header(detail: &IncidentDetail, s: &State, p: &Palette) -> El {
         .child(
             col()
                 .w_full()
-                .gap(6.0)
+                .gap(7.0)
                 .child(
                     text("Transición de estado")
                         .font(LABEL)
@@ -1303,9 +1452,9 @@ fn alert_card(alert: &AlertDetail, p: &Palette) -> El {
                 .w_full()
                 .gap(8.0)
                 .items_center()
-                .px(6.0)
-                .py(5.0)
-                .radius(5.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(10.0)
                 .hover_fill(p.hover)
                 .press_fill(p.press)
                 .on_press(move |s: &mut State| s.open_evidence(&generation, &rec))
@@ -1329,11 +1478,12 @@ fn alert_card(alert: &AlertDetail, p: &Palette) -> El {
     col()
         .key(format!("alert-{}", a.id))
         .w_full()
-        .gap(8.0)
-        .padding(12.0)
-        .radius(6.0)
-        .fill(p.surface_raised)
-        .border(1.0, p.border)
+        .gap(9.0)
+        .padding(14.0)
+        .radius(16.0)
+        .fill(p.card)
+        .border_gradient(1.0, p.border_strong, p.border)
+        .shadow(3.0, 12.0, p.bg.alpha(0.2))
         .child(
             row()
                 .w_full()
@@ -1373,7 +1523,7 @@ fn alert_card(alert: &AlertDetail, p: &Palette) -> El {
         .child(
             row()
                 .w_full()
-                .gap(12.0)
+                .gap(14.0)
                 .flex_wrap()
                 .child(score_component("Impacto base", a.score.base_rule_impact, p))
                 .child(score_component("Corroboración", a.score.corroboration, p))
@@ -1410,10 +1560,10 @@ fn timeline_row(entry: &CaseEntry, p: &Palette) -> El {
     col()
         .key(format!("timeline-{}", entry.id))
         .w_full()
-        .gap(4.0)
-        .padding(9.0)
-        .radius(6.0)
-        .fill(p.surface_raised)
+        .gap(5.0)
+        .padding(11.0)
+        .radius(13.0)
+        .fill(p.card)
         .border(1.0, p.border)
         .child(
             row()
@@ -1453,23 +1603,23 @@ fn note_composer(s: &State, p: &Palette) -> El {
         .placeholder("Escribe una nota para el expediente…", p.text_muted)
         .color(p.text)
         .w_full()
-        .min_h(74.0)
-        .padding(9.0)
-        .radius(6.0)
-        .fill(p.field)
+        .min_h(76.0)
+        .padding(10.0)
+        .radius(10.0)
+        .fill(Color::TRANSPARENT)
         .border(1.0, p.border)
         .focus_ring(2.0, 1.0, p.accent)
         .on_edit(|s: &mut State| &mut s.note_input);
     col()
         .key("note-composer")
         .w_full()
-        .gap(7.0)
-        .padding(12.0)
-        .radius(6.0)
-        .fill(p.surface_raised)
-        .border(1.0, p.border)
+        .gap(8.0)
+        .padding(14.0)
+        .radius(16.0)
+        .fill(p.card)
+        .border_gradient(1.0, p.border_strong, p.border)
         .child(field_label("Añadir nota", p))
-        .child(input)
+        .child(glass_wrap(input, 10.0, p))
         .child(
             row().w_full().justify_end().child(
                 button(
@@ -1491,11 +1641,15 @@ fn note_composer(s: &State, p: &Palette) -> El {
 
 fn events_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
     let _ = width;
-    let pane_w = if compact { 380.0 } else { 470.0 };
+    let pane_w = if compact { 370.0 } else { 470.0 };
     let mut filters = col()
         .key("event-filters")
         .w_full()
-        .gap(7.0)
+        .gap(if compact { 6.0 } else { 8.0 })
+        .padding(if compact { 10.0 } else { 12.0 })
+        .radius(16.0)
+        .fill(p.card)
+        .border(1.0, p.border)
         .child(field_label("Códigos", p))
         .child({
             let mut chips = row()
@@ -1516,16 +1670,16 @@ fn events_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
                         .focusable(true)
                         .focus_ring(2.0, 1.0, p.accent)
                         .cursor(Cursor::Pointer)
-                        .h(28.0)
-                        .px(8.0)
+                        .h(if compact { 26.0 } else { 28.0 })
+                        .px(9.0)
                         .gap(6.0)
                         .center_y()
-                        .radius(6.0)
-                        .fill(if selected { p.accent_soft } else { p.field })
+                        .radius(9.0)
+                        .fill(if selected { p.accent_soft } else { p.control })
                         .border(
                             1.0,
                             if selected {
-                                p.accent.alpha(0.5)
+                                p.accent.alpha(0.45)
                             } else {
                                 p.border
                             },
@@ -1535,7 +1689,7 @@ fn events_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
                         .on_press(move |s: &mut State| s.toggle_code(index))
                         .child(
                             el().size(11.0, 11.0)
-                                .radius(3.0)
+                                .radius(3.5)
                                 .fill(if selected { p.accent } else { p.surface_raised })
                                 .border(1.0, if selected { p.accent } else { p.border_strong }),
                         )
@@ -1559,7 +1713,10 @@ fn events_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
                         .key("filter-outcomes")
                         .role("radiogroup")
                         .label("Resultado")
-                        .gap(2.0);
+                        .gap(2.0)
+                        .padding(2.0)
+                        .radius(10.0)
+                        .fill(p.bg.alpha(0.25));
                     for option in [
                         OutcomeFilter::All,
                         OutcomeFilter::Success,
@@ -1580,9 +1737,9 @@ fn events_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
                                 .focus_ring(2.0, 1.0, p.accent)
                                 .cursor(Cursor::Pointer)
                                 .h(26.0)
-                                .px(8.0)
+                                .px(9.0)
                                 .center()
-                                .radius(5.0)
+                                .radius(8.0)
                                 .fill(if active {
                                     p.accent_soft
                                 } else {
@@ -1593,7 +1750,7 @@ fn events_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
                                     if active {
                                         p.accent.alpha(0.4)
                                     } else {
-                                        p.border
+                                        Color::TRANSPARENT
                                     },
                                 )
                                 .hover_fill(p.hover)
@@ -1689,7 +1846,7 @@ fn events_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .padding(8.0)
-        .gap(3.0);
+        .gap(4.0);
     if s.events.is_empty() && s.events_loading {
         list = list.child(empty_state(
             "events-loading",
@@ -1720,13 +1877,15 @@ fn events_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .w(pane_w)
         .h_full()
         .min_h(0.0)
-        .radius(8.0)
-        .fill(p.surface)
-        .border(1.0, p.border)
+        .radius(20.0)
+        .fill(Color::TRANSPARENT)
+        .shadow(16.0, 40.0, p.bg.alpha(0.35))
+        .shadow_outside()
+        .child(glass_bg(gfx::LENS_PANEL, 20.0, p))
         .child(
             col()
                 .w_full()
-                .padding(14.0)
+                .padding(16.0)
                 .pb(8.0)
                 .gap(8.0)
                 .child(
@@ -1763,11 +1922,12 @@ fn events_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(12.0)
-        .px(20.0)
+        .gap(14.0)
+        .px(16.0)
         .pt(8.0)
-        .pb(16.0)
+        .pb(14.0)
         .child(left)
+        .child(fluted_divider(p))
         .child(event_detail_pane(s, p))
 }
 
@@ -1776,7 +1936,7 @@ fn event_row(event: &EventSummary, selected: bool, p: &Palette) -> El {
     let record_id = event.record_id.clone();
     let (outcome_color, outcome_soft) = p.outcome_colors(&event.outcome);
     let time = format_utc_short(&event.received_at);
-    col()
+    let mut row_el = col()
         .key(format!(
             "event-row-{}-{}",
             event.generation, event.record_id
@@ -1796,25 +1956,34 @@ fn event_row(event: &EventSummary, selected: bool, p: &Palette) -> El {
         .focus_ring(2.0, 1.0, p.accent)
         .cursor(Cursor::Pointer)
         .w_full()
-        .gap(4.0)
-        .padding(9.0)
-        .radius(6.0)
-        .fill(if selected {
-            p.accent_soft
-        } else {
-            Color::TRANSPARENT
-        })
+        .gap(5.0)
+        .padding(11.0)
+        .radius(14.0)
+        .fill(if selected { Color::TRANSPARENT } else { p.card })
         .border(
             1.0,
             if selected {
-                p.accent.alpha(0.45)
-            } else {
                 Color::TRANSPARENT
+            } else {
+                p.border
             },
         )
-        .hover_fill(if selected { p.accent_soft } else { p.hover })
+        .hover_fill(if selected {
+            Color::TRANSPARENT
+        } else {
+            p.hover
+        })
         .press_fill(p.press)
-        .on_press(move |s: &mut State| s.select_event(&generation, &record_id))
+        .on_press(move |s: &mut State| s.select_event(&generation, &record_id));
+    if selected {
+        row_el = row_el.child(glass_bg(gfx::LENS_CARD, 14.0, p)).child(
+            el().pin(Some(0.0), Some(12.0), None, Some(12.0))
+                .w(2.5)
+                .radius(1.25)
+                .fill(p.accent),
+        );
+    }
+    row_el
         .child(
             row()
                 .w_full()
@@ -1874,9 +2043,11 @@ fn event_detail_pane(s: &State, p: &Palette) -> El {
         .h_full()
         .min_h(0.0)
         .min_w(0.0)
-        .radius(8.0)
-        .fill(p.surface)
-        .border(1.0, p.border);
+        .radius(20.0)
+        .fill(Color::TRANSPARENT)
+        .shadow(16.0, 40.0, p.bg.alpha(0.35))
+        .shadow_outside()
+        .child(glass_bg(gfx::LENS_PANEL, 20.0, p));
     if let Some(detail) = &s.event_detail {
         let mut scroll = col()
             .key("event-detail-scroll")
@@ -1884,7 +2055,7 @@ fn event_detail_pane(s: &State, p: &Palette) -> El {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .padding(16.0)
+            .padding(18.0)
             .gap(12.0);
         scroll = scroll
             .child(event_header(detail, p))
@@ -1952,7 +2123,7 @@ fn event_detail_pane(s: &State, p: &Palette) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .padding(16.0)
+                .padding(18.0)
                 .gap(10.0)
                 .child(banner(
                     "event-detail-error",
@@ -2079,10 +2250,10 @@ fn code_block(key: &'static str, content: String, p: &Palette) -> El {
     col()
         .key(key)
         .w_full()
-        .radius(6.0)
-        .fill(p.field)
-        .border(1.0, p.border)
-        .padding(10.0)
+        .radius(14.0)
+        .fill(p.code_bg)
+        .border_gradient(1.0, p.border, p.border)
+        .padding(12.0)
         .scroll_x()
         .child(
             text(content)
@@ -2097,7 +2268,7 @@ fn code_block(key: &'static str, content: String, p: &Palette) -> El {
 
 fn suppressions_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
     let _ = width;
-    let pane_w = if compact { 330.0 } else { 370.0 };
+    let pane_w = if compact { 318.0 } else { 370.0 };
 
     let mut rule_options = col()
         .key("sup-rules")
@@ -2126,9 +2297,9 @@ fn suppressions_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
                 .cursor(Cursor::Pointer)
                 .w_full()
                 .gap(3.0)
-                .padding(8.0)
-                .radius(6.0)
-                .fill(if active { p.accent_soft } else { p.field })
+                .padding(9.0)
+                .radius(11.0)
+                .fill(if active { p.accent_soft } else { p.card })
                 .border(
                     1.0,
                     if active {
@@ -2163,8 +2334,8 @@ fn suppressions_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
     let form = col()
         .key("suppression-form")
         .w_full()
-        .padding(14.0)
-        .gap(10.0)
+        .padding(16.0)
+        .gap(11.0)
         .child(panel_title(
             "Nueva supresión",
             Some("Excluye nuevas alertas de una regla y alcance opcional. No elimina alertas, evidencia ni cronología existentes."),
@@ -2264,9 +2435,11 @@ fn suppressions_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .w(pane_w)
         .h_full()
         .min_h(0.0)
-        .radius(8.0)
-        .fill(p.surface)
-        .border(1.0, p.border)
+        .radius(20.0)
+        .fill(Color::TRANSPARENT)
+        .shadow(16.0, 40.0, p.bg.alpha(0.35))
+        .shadow_outside()
+        .child(glass_bg(gfx::LENS_PANEL, 20.0, p))
         .scroll(ScrollSpec::default())
         .child(form);
 
@@ -2278,7 +2451,7 @@ fn suppressions_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .padding(8.0)
-        .gap(6.0);
+        .gap(7.0);
     if s.suppressions.is_empty() {
         list = list.child(empty_state(
             "suppressions-empty",
@@ -2300,14 +2473,16 @@ fn suppressions_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .h_full()
         .min_h(0.0)
         .min_w(0.0)
-        .radius(8.0)
-        .fill(p.surface)
-        .border(1.0, p.border)
+        .radius(20.0)
+        .fill(Color::TRANSPARENT)
+        .shadow(16.0, 40.0, p.bg.alpha(0.35))
+        .shadow_outside()
+        .child(glass_bg(gfx::LENS_PANEL, 20.0, p))
         .child(
             col()
                 .w_full()
-                .padding(14.0)
-                .pb(6.0)
+                .padding(16.0)
+                .pb(8.0)
                 .gap(4.0)
                 .child(
                     row()
@@ -2345,11 +2520,12 @@ fn suppressions_view(s: &State, p: &Palette, width: f32, compact: bool) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(12.0)
-        .px(20.0)
+        .gap(14.0)
+        .px(16.0)
         .pt(8.0)
-        .pb(16.0)
+        .pb(14.0)
         .child(form_scroll)
+        .child(fluted_divider(p))
         .child(list_pane)
 }
 
@@ -2374,11 +2550,12 @@ fn suppression_row(item: &Suppression, busy: bool, p: &Palette) -> El {
     col()
         .key(format!("suppression-{}", item.id))
         .w_full()
-        .gap(6.0)
-        .padding(11.0)
-        .radius(6.0)
-        .fill(p.surface_raised)
-        .border(1.0, p.border)
+        .gap(7.0)
+        .padding(13.0)
+        .radius(16.0)
+        .fill(p.card)
+        .border_gradient(1.0, p.border_strong, p.border)
+        .shadow(3.0, 12.0, p.bg.alpha(0.2))
         .child(
             row()
                 .w_full()
