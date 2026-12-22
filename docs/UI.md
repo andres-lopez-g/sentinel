@@ -1,4 +1,14 @@
-# Embedded analyst explorer UI
+# Analyst UIs: embedded web explorer and native Rune console
+
+Sentinel ships two analyst clients against the same loopback API: the embedded browser explorer
+documented in this file (`apps/web`, always served by `sentinel-api` as the host-browser fallback)
+and the native Linux desktop console `sentinel-ui` built with Rune. The native console's CLI,
+credentials, features, scenes, tests and limits are documented separately in
+[RUNE_UI.md](RUNE_UI.md); the design direction, palette, states and workflow below remain shared
+between both clients. Where this file says "the explorer" without qualification it refers to the
+embedded web explorer.
+
+## Embedded analyst explorer
 
 `sentinel-api` serves a single-page analyst console from embedded assets in `apps/web/` (`index.html`, `styles.css`, `app.js`). It is self-contained: there are no CDN links, network fonts or external scripts, and all styles and scripts are same-origin so the API's restrictive `Content-Security-Policy` (`default-src 'self'`) holds. The token still travels only through the URL fragment or `sessionStorage`.
 
@@ -45,3 +55,15 @@ Automated checks used for this UI:
 - Headless browser smoke test against the running API: token fragment login, health/incidents/events/suppressions render, incident dialog, evidence link to event dialog, filter apply/reset with URL state, suppression create/revoke, 1440px desktop and 390px mobile layouts with no horizontal overflow and no console errors.
 
 The single dark warm theme is intentional; there is no light-mode toggle. Gaps and degraded states are driven only by API data, so a synthetic database without gaps will hide the gaps section.
+
+## Native Rune console (`sentinel-ui`)
+
+`sentinel-ui` (in `apps/ui`, a separate Cargo workspace) is the native Linux desktop counterpart for
+the alpha. It uses the same warm graphite + amber tokens and information hierarchy, consumes the
+same `/api/v1` routes with a bearer token held only in memory, and adds a connection/token gate,
+health band, gaps panel, incident triage, filtered events with cursor pagination and event detail,
+suppression create/revoke, 5-second auto-refresh, and deterministic headless demo scenes for
+`--snap`/`--tree`. It does not replace the embedded explorer: the browser UI remains available at
+`http://127.0.0.1:8787/`, including explicit event time-range filters and CSV/JSON export that are
+not present in the native console. See [RUNE_UI.md](RUNE_UI.md) for the full feature list, build
+and verification commands, and limitations.

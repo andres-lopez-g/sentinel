@@ -8,13 +8,13 @@ ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 BIN_DIR=""
 REF_NAME="${GITHUB_REF_NAME:-}"
 OUTPUT_DIR="$ROOT_DIR/dist"
-BINARIES=(sentinel-agent sentinel-api sentinel-replay sentinel-backup sentinel-bench)
+BINARIES=(sentinel-agent sentinel-api sentinel-replay sentinel-backup sentinel-bench sentinel-ui)
 
 usage() {
     cat <<'EOF'
 usage: packaging/package-linux.sh [OPTIONS]
 
-Stage the five Sentinel Linux binaries, systemd units, installer, README,
+Stage the six Sentinel Linux binaries (including the Rune desktop UI), systemd units, installer, README,
 LICENSE, CHANGELOG and docs into:
   sentinel-<ref>-linux-x86_64/bin/
   sentinel-<ref>-linux-x86_64/packaging/systemd/...
@@ -33,6 +33,7 @@ Options:
 Example:
   cargo build --release --locked -p sentinel-agent --bins
   cargo build --release --locked -p sentinel-api
+  CARGO_TARGET_DIR="$PWD/target" cargo build --release --locked --manifest-path apps/ui/Cargo.toml
   packaging/package-linux.sh --ref-name v0.1.0-alpha.1
   (cd dist && sha256sum -c SHA256SUMS)
 EOF

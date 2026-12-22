@@ -29,11 +29,14 @@ jobs:
           cargo build --release --locked -p sentinel-agent --bins
           cargo build --release --locked -p sentinel-api
 
+      - name: Build native Rune desktop UI
+        run: CARGO_TARGET_DIR="$PWD/target" cargo build --release --locked --manifest-path apps/ui/Cargo.toml
+
       - name: Verify CLI version/help and package Linux tarball
         run: |
           set -euo pipefail
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/api/Cargo.toml | head -n 1)"
-          for binary in sentinel-agent sentinel-api sentinel-replay sentinel-backup sentinel-bench; do
+          for binary in sentinel-agent sentinel-api sentinel-replay sentinel-backup sentinel-bench sentinel-ui; do
             test "$("target/release/$binary" --version)" = "$binary $version"
             "target/release/$binary" --help | grep -q "usage: $binary"
           done
@@ -44,7 +47,7 @@ jobs:
           bash -n packaging/systemd/install.sh packaging/package-linux.sh
           staging="$(mktemp -d)"
           packaging/systemd/install.sh --prefix "$staging/prefix" --unit-dir "$staging/systemd" --skip-user
-          for binary in sentinel-agent sentinel-api sentinel-replay sentinel-backup sentinel-bench; do
+          for binary in sentinel-agent sentinel-api sentinel-replay sentinel-backup sentinel-bench sentinel-ui; do
             test -x "$staging/prefix/bin/$binary"
             test "$("$staging/prefix/bin/$binary" --version)" = "$binary $version"
           done

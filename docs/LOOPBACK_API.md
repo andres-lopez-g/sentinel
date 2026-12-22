@@ -21,7 +21,8 @@ cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --de
 cargo run -p sentinel-api -- --database sentinel.db
 ```
 
-The second command prints `Sentinel explorer: http://127.0.0.1:8787/#token=<token>`. Open it in a browser. The demo dataset contains 33 events, including five failed network logons in five minutes followed by a successful one for `j.doe` from `203.0.113.45`; it raises one critical incident with six evidence links.
+The second command prints `Sentinel explorer: http://127.0.0.1:8787/#token=<token>`. Open it in a browser, or connect the native Rune console with
+`sentinel-ui --url http://127.0.0.1:8787 --token-file sentinel.db.token` (see [RUNE_UI.md](RUNE_UI.md)). The demo dataset contains 33 events, including five failed network logons in five minutes followed by a successful one for `j.doe` from `203.0.113.45`; it raises one critical incident with six evidence links.
 
 Equivalent with `curl`:
 
@@ -168,7 +169,7 @@ The example above is abbreviated and shows the post-expiry shape for a migrated 
 
 ## Explorer features
 
-The embedded explorer is documented in [UI.md](UI.md), including its design tokens, Hallmark-based design decisions and preview commands.
+The embedded explorer is documented in [UI.md](UI.md), including its design tokens, Hallmark-based design decisions and preview commands. The native Rune desktop client `sentinel-ui` consumes the same routes with a bearer token and covers health/gaps, incidents and triage, events/filters/cursor pagination/detail, and suppressions; see [RUNE_UI.md](RUNE_UI.md).
 
 - The header reports collector connection state with refresh and 5-second auto-refresh controls. The health band, gaps table and incident list refresh with the polling loop while the tab is visible; events refresh on demand.
 - Health is presented as a compact metric band (collector state, source, active generation, last record ID, stored facts, compressed raw bytes, open gaps and API version). The gaps table appears only when gap records exist.
@@ -194,6 +195,7 @@ See [LINUX_COLLECTOR.md](LINUX_COLLECTOR.md) for the Linux source mapping and cu
 
 ## Not covered yet
 
+- Native desktop builds of `sentinel-ui` outside Linux, and interactive desktop-session inspection of its visible window (this alpha verified it headlessly and through its HTTP client).
 - Clean Windows VM verification of service identity, Event Log permissions, channel rollover and performance budgets.
 - Windows ACL implementation for the token file (Unix `0600` is enforced).
 - Authentication beyond a local bearer token, TLS, or any non-loopback listening mode, and real per-analyst identities (the workflow `actor` is a caller-provided label).

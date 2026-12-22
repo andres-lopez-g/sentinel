@@ -33,6 +33,19 @@ fleet server: one SQLite WAL spool per host, one loopback API and no TLS.
   events, alerts, incidents, rules, notes, status changes and suppressions. The
   API refuses non-loopback binds; the token file is mode `0600`. See
   [Loopback API](docs/LOOPBACK_API.md).
+- **Native Rune desktop console (`sentinel-ui`)**: Linux alpha desktop client
+  built with Rune (pinned git revision) in a separate Cargo workspace
+  (`apps/ui`, own `Cargo.lock`, excluded from the root/Windows workspace). It
+  consumes the loopback API with a bearer token and provides connection/health
+  state with 5-second auto-refresh, gaps, incident triage (alerts, score
+  components, evidence links, timeline, notes and guarded status transitions),
+  filtered events with cursor pagination and event detail, and suppression
+  create/revoke. The token stays in memory, non-loopback URLs are rejected, and
+  `--help`/`--version` work without opening a window. Deterministic
+  `--scene`/`--snap` demo scenes cover dashboard, incident, events, event
+  detail, suppressions, degraded, token and connection-error states. The release
+  tarball and installer include `sentinel-ui`; `.github/workflows/ui.yml` checks
+  the Rune workspace on Ubuntu only. See [Native Rune UI](docs/RUNE_UI.md).
 - **Backup and restore**: `sentinel-backup` writes consistent online SQLite
   snapshots through SQLite's backup API while the collector/API keep the
   database open in WAL mode. See [Backup and restore](docs/BACKUP_RESTORE.md).
@@ -42,17 +55,19 @@ fleet server: one SQLite WAL spool per host, one loopback API and no TLS.
   [Benchmarks](docs/BENCHMARKS.md).
 - **Linux packaging and installation**: hardened systemd units for the collector
   and API in `packaging/systemd/`,
-  `packaging/systemd/install.sh` for installing the five release binaries,
-  the `sentinel` service account and the units, and `packaging/package-linux.sh`
-  for building the release tarball and `SHA256SUMS`. See
+  `packaging/systemd/install.sh` for installing the five service/CLI binaries,
+  the optional `sentinel-ui` desktop binary when present, the `sentinel`
+  service account and the units, and `packaging/package-linux.sh` for building
+  the release tarball and `SHA256SUMS`. `sentinel-ui` has no systemd unit. See
   [systemd packaging](packaging/systemd/README.md).
 - **Release workflow**: `.github/workflows/release.yml` verifies the workspace
   and publishes the Linux x86_64 tarball plus `SHA256SUMS` for `v*` tags.
-- **Consistent CLI flags**: all five binaries (`sentinel-agent`, `sentinel-api`,
-  `sentinel-replay`, `sentinel-backup`, `sentinel-bench`) support `--version`
-  (`-V`) and `--help` (`-h`) on stdout with exit code 0; `sentinel-api` help and
-  version exit before opening a database or token file. Errors go to stderr with
-  a failing exit code.
+- **Consistent CLI flags**: all five workspace binaries (`sentinel-agent`,
+  `sentinel-api`, `sentinel-replay`, `sentinel-backup`, `sentinel-bench`) and
+  `sentinel-ui` support `--version` (`-V`) and `--help` (`-h`) on stdout with
+  exit code 0; `sentinel-api` help/version exit before opening a database or
+  token file, and `sentinel-ui` help/version exit before reading credentials or
+  opening a window. Errors go to stderr with a failing exit code.
 - **Workspace version**: all workspace crates and apps are versioned
   `0.1.0-alpha.1`; `GET /api/v1/health` reports the API package version.
 
@@ -84,6 +99,13 @@ fleet server: one SQLite WAL spool per host, one loopback API and no TLS.
 - **No token rotation UI, automatic backup scheduling, backup encryption or
   off-host replication**: backups contain raw logon evidence and must be
   protected and copied off-host by the operator.
+- **Native desktop UI scope**: `sentinel-ui` was verified on Linux with unit,
+  headless Rune Runtime, live loopback API integration and `--snap` scene tests;
+  the visible native window was not manually inspected in a desktop session for
+  this evidence run, and macOS/Windows desktop builds are not verified. The
+  native UI has a single dark theme, no explicit event time-range filters or
+  CSV/JSON export (still available in the embedded web explorer), and no token
+  persistence/OS keychain storage.
 - **Known CI/benchmark limits**: the local SQLite benchmark is not a Windows or
   fleet performance gate. The release workflow stamps the current tag name into
   the tarball; the crates are not code-signed.

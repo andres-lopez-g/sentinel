@@ -5,3 +5,4 @@
 *.db-shm
 *.key
 *.pem
+/apps/ui/target/
