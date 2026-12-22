@@ -7,7 +7,7 @@
 #[cfg(target_os = "linux")]
 mod linux_runner {
     use std::env;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::ExitCode;
     use std::time::Duration;
 
@@ -34,6 +34,7 @@ mod linux_runner {
         generation: String,
         timeout_ms: u64,
         once: bool,
+        journalctl: Option<PathBuf>,
     }
 
     impl Default for Options {
@@ -43,13 +44,17 @@ mod linux_runner {
                 generation: "local-1".to_string(),
                 timeout_ms: 1000,
                 once: false,
+                journalctl: None,
             }
         }
     }
 
     fn usage() {
         eprintln!(
-            "usage: sentinel-agent [--database FILE] [--generation NAME] [--timeout-ms N] [--once]"
+            "usage: sentinel-agent [--database FILE] [--generation NAME] [--timeout-ms N] [--once] [--journalctl PATH]"
+        );
+        eprintln!(
+            "  --journalctl PATH  override the journalctl executable (tests and advanced operation; Linux only)"
         );
     }
 
@@ -70,6 +75,7 @@ mod linux_runner {
                     match other {
                         "--database" => options.database = PathBuf::from(value),
                         "--generation" => options.generation = value,
+                        "--journalctl" => options.journalctl = Some(PathBuf::from(value)),
                         "--timeout-ms" => {
                             options.timeout_ms = value.parse::<u64>().map_err(|_| {
                                 AgentError::Configuration("invalid --timeout-ms".to_string())
@@ -90,7 +96,24 @@ mod linux_runner {
                 "--timeout-ms must be positive".to_string(),
             ));
         }
+        if let Some(journalctl) = &options.journalctl {
+            if journalctl.as_os_str().is_empty() {
+                return Err(AgentError::Configuration(
+                    "--journalctl must not be empty".to_string(),
+                ));
+            }
+        }
         Ok(options)
+    }
+
+    fn open_source(
+        command: Option<&Path>,
+        bookmark: Option<&str>,
+    ) -> Result<JournalSource, SourceError> {
+        match command {
+            Some(command) => JournalSource::with_command(command.to_path_buf(), bookmark),
+            None => JournalSource::open(bookmark),
+        }
     }
 
     pub fn main() -> ExitCode {
@@ -114,16 +137,18 @@ mod linux_runner {
         let bookmark = store.bookmark()?;
         let last_record_id = store.source_state()?.and_then(|value| value.last_record_id);
 
-        let (generation, source) = match JournalSource::open(bookmark.as_deref()) {
+        let command = options.journalctl.as_deref();
+        let (generation, source) = match open_source(command, bookmark.as_deref()) {
             Ok(source) => (generation, source),
             Err(error) if bookmark.is_some() => {
                 // Like the Windows collector: a cursor the journal no longer
                 // accepts starts a new generation with an unknown-size gap.
+                // Reopen with the same configured executable.
                 eprintln!("journal cursor is unusable, starting a new generation: {error}");
                 let next = format!("{}-{}", generation, Utc::now().timestamp_millis());
                 store.begin_generation(&next, Utc::now())?;
                 store.record_gap("stale_bookmark", last_record_id, None, Utc::now())?;
-                let source = JournalSource::open(None)?;
+                let source = open_source(command, None)?;
                 (next, source)
             }
             Err(error) => return Err(error.into()),
