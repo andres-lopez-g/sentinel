@@ -440,6 +440,18 @@ fn evaluate_failure_burst_trigger(
         }
         return Ok(());
     }
+    if let Some((alert_id, trigger_generation, trigger_record_id)) =
+        find_overlapping_failure_burst_alert(transaction, &matched)?
+    {
+        expand_failure_burst_evidence(
+            transaction,
+            alert_id,
+            &trigger_generation,
+            &trigger_record_id,
+            &matched,
+        )?;
+        return Ok(());
+    }
 
     let score = score_auth_failure_burst(0);
     let incident_id = group_or_create_incident(
@@ -518,11 +530,87 @@ fn sync_failure_burst_evidence(
     alert_id: i64,
     matched: &AuthFailureBurstMatch,
 ) -> Result<(), StoreError> {
-    insert_failure_burst_evidence(transaction, alert_id, matched)?;
-    let count = i64::try_from(matched.failures.len()).unwrap_or(i64::MAX);
+    expand_failure_burst_evidence(
+        transaction,
+        alert_id,
+        &matched.trigger.generation,
+        &matched.trigger.record_id,
+        matched,
+    )
+}
+
+/// Find the most recently created sustained-burst alert for the same host,
+/// account (case-insensitive) and source IP whose stored evidence window
+/// overlaps or touches the new trigger window `[trigger - 5 minutes, trigger]`.
+///
+/// Two windows overlap or touch when `existing.window_start <= trigger_time`
+/// and `existing.window_end >= trigger_time - 5 minutes`. The highest alert id
+/// breaks ties deterministically. Returns the alert id and its original trigger
+/// identity so expansion keeps that record as the sole `trigger` evidence link.
+fn find_overlapping_failure_burst_alert(
+    transaction: &Transaction<'_>,
+    matched: &AuthFailureBurstMatch,
+) -> Result<Option<(i64, String, String)>, StoreError> {
+    let trigger_time = matched.trigger.occurred_at;
+    let window_start = trigger_time - Duration::minutes(FAILURE_BURST_WINDOW_MINUTES);
+    transaction
+        .query_row(
+            "SELECT id, trigger_generation, trigger_record_id
+             FROM alert
+             WHERE rule_id = ?1
+               AND host = ?2
+               AND account = ?3 COLLATE NOCASE
+               AND source_ip = ?4
+               AND window_start <= ?5
+               AND window_end >= ?6
+             ORDER BY id DESC LIMIT 1",
+            params![
+                matched.rule.id,
+                matched.trigger.host,
+                matched.trigger.account,
+                matched.trigger.source_ip,
+                format_time(trigger_time),
+                format_time(window_start),
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(Into::into)
+}
+
+/// Add newly observed failures to an existing sustained-burst alert without
+/// creating a new alert or timeline entry. Only the alert's original trigger
+/// keeps role `trigger`; every other failure is inserted idempotently with role
+/// `failure`, including a later trigger or a late-arriving out-of-order record.
+/// The stored window is widened to cover the union and `matched_count` is set to
+/// the number of retained evidence links.
+fn expand_failure_burst_evidence(
+    transaction: &Transaction<'_>,
+    alert_id: i64,
+    original_trigger_generation: &str,
+    original_trigger_record_id: &str,
+    matched: &AuthFailureBurstMatch,
+) -> Result<(), StoreError> {
+    let original_trigger_key =
+        format!("{original_trigger_generation}:{original_trigger_record_id}");
+    for failure in matched
+        .failures
+        .iter()
+        .filter(|failure| failure.key() != original_trigger_key)
+    {
+        insert_failure_evidence(transaction, alert_id, failure)?;
+    }
     transaction.execute(
-        "UPDATE alert SET matched_count = MAX(matched_count, ?1) WHERE id = ?2",
-        params![count, alert_id],
+        "UPDATE alert SET
+            window_start = MIN(window_start, ?1),
+            window_end = MAX(window_end, ?2),
+            matched_count = (SELECT COUNT(*) FROM alert_evidence WHERE alert_id = ?3)
+         WHERE id = ?3",
+        params![
+            format_time(matched.window_start),
+            format_time(matched.window_end),
+            alert_id,
+        ],
     )?;
     Ok(())
 }
