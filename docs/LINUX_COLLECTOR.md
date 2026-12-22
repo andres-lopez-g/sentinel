@@ -32,9 +32,12 @@ sentinel-agent --database sentinel.db --generation local-1 --timeout-ms 1000
 
 # Process one batch and exit, useful for smoke tests and scheduling
 sentinel-agent --database sentinel.db --once
+
+# Advanced/testing: use a specific journalctl executable
+sentinel-agent --database sentinel.db --once --journalctl /path/to/journalctl
 ```
 
-On Linux the binary selects the journal runner automatically; `--channel` is Windows-only. `--database`, `--generation` (default `local-1`) and `--timeout-ms` (default `1000`) are optional, and `--once` runs one poll cycle.
+On Linux the binary selects the journal runner automatically; `--channel` is Windows-only. `--database`, `--generation` (default `local-1`), `--timeout-ms` (default `1000`) and `--journalctl PATH` are optional, and `--once` runs one poll cycle. `--journalctl PATH` overrides the `journalctl` executable and is intended for tests and advanced operation (for example, a wrapper script); it does not exist on Windows. After a stale bookmark it reopens the same configured executable.
 
 ## Cursor and recovery behavior
 
@@ -94,5 +97,6 @@ The dataset includes normal publickey/password logins and a five-failure burst f
 ## Verification status and limits
 
 - Unit tests cover message parsing, `invalid user` handling, byte-array messages, deterministic UUIDs, malformed records, NDJSON parsing, fake-`journalctl` tail/resume behavior and stale cursor detection.
+- The Linux integration test `apps/agent/tests/linux_agent.rs` runs the compiled `sentinel-agent` binary with `--once --journalctl <fake script>` and checks the resulting SQLite database: six admitted SSH facts (five failures plus one success), one critical alert and incident, persisted bookmark resume, and stale-bookmark recovery with a new generation and `stale_bookmark` gap.
 - `sentinel-agent --once` was smoke-tested on CachyOS with a readable journal; `sshd` was inactive there, so the batch was empty.
 - Not covered yet: Linux service packaging, journal rotation/vacuum exercised on a live sshd host, non-systemd `auth.log` tailing, non-OpenSSH SSH daemons, journal read-permission failure reporting as a health gap, and silence/data-loss health rules for the Linux source.

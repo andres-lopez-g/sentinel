@@ -17,7 +17,7 @@ sentinel-agent --database sentinel.db --generation local-1 --timeout-ms 1000
 sentinel-agent --database sentinel.db --once
 ```
 
-All flags are optional and defaults match the values shown. The Windows runner reads eligible 4624/4625 records from the Security channel; the Linux runner polls the systemd journal for OpenSSH `sshd`/`sshd-session` messages and maps them to codes `1001`/`1002`. Both commit each normalized record with its bookmark in one SQLite transaction. On Linux, `--once` performs a single poll and exits; the journal cursor is the `sentinel.record_id` and persisted bookmark. See [LINUX_COLLECTOR.md](LINUX_COLLECTOR.md).
+All flags are optional and defaults match the values shown. The Windows runner reads eligible 4624/4625 records from the Security channel; the Linux runner polls the systemd journal for OpenSSH `sshd`/`sshd-session` messages and maps them to codes `1001`/`1002`. Linux also accepts `--journalctl PATH` for tests and advanced operation to override the `journalctl` executable. Both commit each normalized record with its bookmark in one SQLite transaction. On Linux, `--once` performs a single poll and exits; the journal cursor is the `sentinel.record_id` and persisted bookmark. See [LINUX_COLLECTOR.md](LINUX_COLLECTOR.md).
 
 The Windows service identity must be able to read the Security channel. The documented target is membership in `Event Log Readers` **without** `SeSecurityPrivilege`, which would also allow clearing the log and changing audit policy. That privilege matrix has not yet been verified on a clean VM. The channel should be raised to 256 MB (`wevtutil sl Security /ms:268435456`) before collection; the local database is not the binding limit.
 
