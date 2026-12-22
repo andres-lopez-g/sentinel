@@ -11,8 +11,9 @@ Sentinel is a self-hosted security information and event management platform for
 - `crates/linux-source` — systemd journal adapter for OpenSSH `sshd`/`sshd-session` authentication events with cursor bookmarks (`1001` success, `1002` failure).
 - `apps/agent` — Windows and Linux collector loops plus the cross-platform `sentinel-replay` demo/fixture tool (`--demo`, `--linux-demo`).
 - `apps/api` + `apps/web` — loopback HTTP API with bearer-token auth, request IDs, detection/incident workflow and an embedded analyst explorer.
+- `packaging/systemd` — hardened systemd units for the Linux collector and loopback API.
 
-Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, Linux service packaging and live journal rotation/health verification, additional detection families and measured performance budgets. See [agent operations](docs/AGENT_OPERATIONS.md), [Linux collector](docs/LINUX_COLLECTOR.md), [loopback API](docs/LOOPBACK_API.md) and [detection rules](docs/DETECTION_RULES.md) for what the code does today.
+Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, live Linux service installation verification and live journal rotation/health verification, additional detection families and measured performance budgets. See [agent operations](docs/AGENT_OPERATIONS.md), [Linux collector](docs/LINUX_COLLECTOR.md), [systemd packaging](packaging/systemd/README.md), [loopback API](docs/LOOPBACK_API.md) and [detection rules](docs/DETECTION_RULES.md) for what the code does today.
 
 ## Quick start (synthetic demo)
 
