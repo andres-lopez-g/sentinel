@@ -3,9 +3,13 @@
 `sentinel-ui` is the native Linux desktop analyst console for the Sentinel loopback API. It is a
 plain Rust application built with [Rune](https://github.com/anomalyco/rune), a GPU-rendered native
 Rust UI framework, pinned in `apps/ui/Cargo.toml` to revision
-`7f40006c050642790dcbb3131b7b3709561e350b`. The embedded browser explorer in `apps/web` remains
-served by `sentinel-api` as a fallback/host-browser UI; both clients consume the same `/api/v1`
-routes with a bearer token.
+`7f40006c050642790dcbb3131b7b3709561e350b` together with `rune-fx` and `rune-gpu` at the same
+revision. Its visual layer is a cold-slate **liquid-glass** console rendered by a custom Rune
+compositor (`apps/ui/src/gfx.rs`) using real `rune-fx` layers: an ambient mesh-gradient backdrop,
+frosted/refracted `LensParams` glass panels and floating controls, fluted-glass (`FlutedGlassParams`)
+rails, and restrained chrome/gunmetal `LiquidMetalParams` accents. The embedded browser explorer in
+`apps/web` remains served by `sentinel-api` as a fallback/host-browser UI; both clients consume the
+same `/api/v1` routes with a bearer token.
 
 ## Scope and workspace decision
 
@@ -32,9 +36,13 @@ routes with a bearer token.
   - Debian/Ubuntu: `apt-get install libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers`
   - Fedora: `dnf install libxkbcommon libxkbcommon-x11 wayland-client mesa-vulkan-drivers`
   - Arch: `pacman -S libxkbcommon libxkbcommon-x11 wayland mesa`
+- A Vulkan-capable GPU adapter is required for the liquid-glass compositor, both in a visible
+  window and in headless `--snap`/`cargo test` runs. On Linux the Mesa Vulkan driver (including
+  software `lavapipe`) provides it; `rune-fx` needs storage buffers in vertex and fragment shaders.
 - No display server is required for `--snap`, `--tree` or `cargo test`; the headless runs use
-  Rune's real layout/metrics/paint pipeline. A visible window needs a Wayland or X11 session
-  (Rune can fall back to its CPU painter when no Vulkan driver is present).
+  Rune's real layout/metrics/paint pipeline plus the same GPU compositor as the window. A visible
+  window needs a Wayland or X11 session. The compositor GPU test skips gracefully only when
+  `RUNE_ALLOW_NO_GPU=1` is set and no adapter is available.
 
 ## Build and run
 
@@ -117,17 +125,52 @@ usage: sentinel-ui [OPTIONS] [RUNE TOOLING FLAGS]
   second confirmation dialog.
 - **Accessibility and states:** interactive controls use Rune roles (`button`, `tab`, `checkbox`,
   `radio`, `option`, `link`, headings, `status`, `alert`, `note`), labels, checked/selected state
-  and an amber focus ring; text inputs have labels; every panel has loading, empty, error and ready
-  states. Severity/status is always written as text in addition to colour.
+  and a cool ice-steel focus ring; text inputs have labels; every panel has loading, empty, error
+  and ready states. Severity/status is always written as text in addition to colour.
 
-## Design tokens
+## Design direction and tokens
 
-`apps/ui/src/theme.rs` centralises the single dark theme: warm graphite surfaces in OKLCH with one
-amber signal hue for primary actions, focus and selection; semantic tones (success/warning/danger/
-info) pair a foreground colour with a soft fill; typography uses local Inter for interface text and
-a monospace family for timestamps, IDs, IPs, rule IDs and JSON/code blocks. There are no emojis,
-gradients, glows or invented metrics; numbers shown are values returned by the API or from the
-fixture scenes.
+The native console is a dense analyst work surface, not a landing page, with a **sleek cold-slate
+liquid-glass** visual layer:
+
+- **Backdrop:** a deep slate-blue base (`apps/ui/src/theme.rs`, OKLCH around hue 250) under a
+  desaturated graphite/steel-blue `MeshGradientParams` aurora and a subtle vertical scrim. No neon,
+  pink/purple or burnt-orange dominance.
+- **Glass surfaces:** floating header, health/gaps panels, list/detail panes, the token gate card,
+  selected rows and form controls are drawn by `rune-fx` `LensParams` with moderate frost
+  (`0.16–0.44`), graphite tint + `veil` (`0.55–0.74`) for text legibility, low dispersion
+  (`0.02–0.05`) and thin specular rims. Text is painted above the effect layer and stays crisp.
+- **Fluted glass:** `FlutedGlassParams` with frost forms a decorative lateral slab behind the token
+  gate and a slim vertical divider between list/detail panes.
+- **Liquid metal:** `LiquidMetalParams` is used sparingly: a cool chrome brand mark, a gunmetal
+  border on the active navigation pill and primary buttons. Flow speed is low and the `Element`
+  anchor keeps each shape's highlight stable.
+- **Semantic colour:** success/warning/danger/info are desaturated OKLCH tones paired with soft
+  fills and a written label; severity maps critical → red, high/open → amber, medium/investigating
+  → steel blue, resolved/low → green, closed → neutral. Focus rings and selection use ice-steel,
+  not amber.
+- **Typography and data:** local Inter for interface text and a monospace family for timestamps,
+  IDs, IPs, rule IDs and JSON/code blocks. Metrics and values shown are only values returned by the
+  API or fixture scenes; no emojis or invented metrics.
+- **Motion and reduced motion:** the ambient mesh and liquid-metal flow drift slowly in live
+  windows. When Rune reports reduced motion (`Runtime::reduced_motion()`), all `rune-fx` layers
+  receive `.reduced(true)` and the compositor freezes time at a calm pose. Headless renders always
+  use a fixed deterministic pose (`t = 0`), and the compositor reports `animating() == false` in
+  headless runs.
+
+### Liquid-glass compositor (`apps/ui/src/gfx.rs`)
+
+`Gfx` implements `rune::compose::Compositor<State>` and is attached with
+`App::new(spec).compositor(Gfx::default())`. View code marks effect slots with four marks
+(`MESH`, `LENS`, `CHROME`, `FLUTED`) and packs their parameters in `El::effect_data`. Each frame
+`Gfx` walks the laid-out effect instances, converts each slot rect/radius to a `rune_fx::Shape`,
+prepares an `FxRenderer` with the device pipeline cache, and calls
+`Renderer::draw_with_backdrop`: `EffectPhase::Backdrop` runs `blur_backdrop` for slots that request
+a backdrop copy, and `EffectPhase::Draw` calls `draw_layer_in` with `FxSlot::default().scale(k)
+.clip(...)`. Glass slots use `effect_backdrop(true)` with bounded copies and a small bleed to keep
+backdrop blur/refraction cost reasonable. Every effect slot also sets `effect_fallback` /
+`effect_fallback_border` so Rune's CPU fallback path keeps panels legible if a compositor cannot
+run.
 
 ## Demo scenes and headless rendering
 
@@ -165,8 +208,8 @@ Rune's headless default scale is 2×, so `--size 1440x900` produces a 2880×1800
 ```bash
 # From the repository root
 cargo fmt --manifest-path apps/ui/Cargo.toml -- --check
-cargo clippy --manifest-path apps/ui/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path apps/ui/Cargo.toml
+cargo clippy --manifest-path apps/ui/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path apps/ui/Cargo.toml --locked
 ```
 
 - **Pure unit tests** (`src/model.rs`, `src/client.rs`, `src/cli.rs`): JSON contract parsing,
@@ -179,6 +222,10 @@ cargo test --manifest-path apps/ui/Cargo.toml
   them (including empty-state and invalid limit), validate the token gate without opening sockets,
   disconnect back to the gate, and validate suppression form/demo notices. No display or network is
   required.
+- **Headless GPU compositor test** (`tests/gfx.rs`): renders every demo scene through the real
+  `Gfx` liquid-glass compositor into an offscreen Rune target, asserts there are no uncaptured GPU
+  errors, and checks the readback has contrast and bright readable pixels (not black or empty).
+  Requires a Vulkan adapter; skips with `RUNE_ALLOW_NO_GPU=1` when none is present.
 - **Live API integration test** (`tests/live_api.rs`): skipped with a message unless
   `SENTINEL_TEST_API_URL` and `SENTINEL_TEST_TOKEN_FILE` (or `SENTINEL_TEST_TOKEN`) are set. It
   verifies `401` with a wrong token, health, gaps, rules, incidents, incident detail, event detail
@@ -199,11 +246,12 @@ SENTINEL_TEST_TOKEN_FILE=/tmp/sentinel-ui-live.db.token \
 
 ## Verification evidence and limits
 
-Verified for this alpha on Linux: unit, headless Runtime, live API integration, formatting, clippy
-and headless snapshots at 1440×900 and 900×700 logical sizes (see [LINUX_ALPHA.md](LINUX_ALPHA.md) for the
-recorded run). The native window was not opened interactively for a visual desktop-session check;
-the UI was validated through Rune's headless renderer (`--snap`, `Runtime` tests) and the HTTP
-client against a real `sentinel-api`.
+Verified for this alpha on Linux: unit, headless Runtime, headless GPU compositor, live API
+integration, formatting, clippy and headless snapshots at 1440×900 and 900×700 logical sizes (see
+[LINUX_ALPHA.md](LINUX_ALPHA.md) for the recorded run). The native window was not opened
+interactively for a visual desktop-session check; the UI was validated through Rune's headless
+renderer (`--snap`, `Runtime` tests, offscreen compositor test) and the HTTP client against a real
+`sentinel-api`.
 
 Known limits of this alpha:
 
@@ -211,6 +259,10 @@ Known limits of this alpha:
   `sentinel-ui`; a partial install without it prints a warning and installs the five service
   binaries.
 - Single dark theme; no light-mode toggle.
+- The liquid-glass compositor requires a Vulkan adapter with storage buffers; the visible window
+  and headless snapshots share it. Frosted glass uses bounded backdrop copies plus a blur pyramid;
+  the subtle ambient mesh/liquid-metal animation runs while a live window is visible and reduced
+  motion is off, and stops under reduced motion or when headless.
 - Events filters cover codes, outcome, account, source IP, generation and limit but not explicit
   occurrence/receipt time ranges or CSV/JSON export (those remain in the embedded web explorer).
 - Events are loaded on tab open/filter apply and paginated on demand; the 5-second auto-refresh

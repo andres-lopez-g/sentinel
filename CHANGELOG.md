@@ -73,6 +73,18 @@ fleet server: one SQLite WAL spool per host, one loopback API and no TLS.
 
 ### Changed
 
+- **Liquid-glass native console redesign (`sentinel-ui`)**: the Rune desktop
+  console now renders through a custom `rune::compose::Compositor`
+  (`apps/ui/src/gfx.rs`) built on `rune-fx` and `rune-gpu` (pinned to the same
+  Rune revision). It replaces the flat graphite/amber theme with a cold-slate
+  visual layer: a subtle desaturated mesh-gradient backdrop, frosted/refracted
+  `LensParams` glass panels, header, token gate, selected rows and inputs,
+  `FlutedGlassParams` gate slab and pane dividers, and restrained chrome/
+  gunmetal `LiquidMetalParams` accents on the brand, active nav pill and primary
+  buttons. Severity/status colours are desaturated and always paired with text;
+  reduced motion freezes the effects and headless snapshots use a deterministic
+  pose. Functionality, keys, roles, CLI flags and all eight demo scenes are
+  preserved, with a new offscreen GPU compositor test covering every scene.
 - Updated the local-profile quickstart, systemd packaging guide and package
   version metadata for the `0.1.0-alpha.1` Linux alpha release. Windows
   collector code remains cross-platform and compiles in CI, but this alpha's
