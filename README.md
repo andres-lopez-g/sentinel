@@ -9,11 +9,11 @@ Sentinel is a self-hosted security information and event management platform for
 - `crates/agent-core` — WAL SQLite spool, atomic bookmarks, source generations, gap accounting, retention, filtered keyset queries, alerts, incidents, evidence links, analyst notes/status history and suppressions.
 - `crates/windows-source` — Windows Event Log pull subscription and channel health (native Windows code is compiled in Windows CI).
 - `crates/linux-source` — systemd journal adapter for OpenSSH `sshd`/`sshd-session` authentication events with cursor bookmarks (`1001` success, `1002` failure).
-- `apps/agent` — Windows and Linux collector loops plus the cross-platform `sentinel-replay` demo/fixture tool (`--demo`, `--linux-demo`) and `sentinel-backup` online snapshot helper.
+- `apps/agent` — Windows and Linux collector loops plus the cross-platform `sentinel-replay` demo/fixture tool (`--demo`, `--linux-demo`), `sentinel-backup` online snapshot helper and `sentinel-bench` reproducible local spool benchmark.
 - `apps/api` + `apps/web` — loopback HTTP API with bearer-token auth, request IDs, detection/incident workflow and an embedded analyst explorer.
 - `packaging/systemd` — hardened systemd units for the Linux collector and loopback API.
 
-Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, live Linux service installation verification and live journal rotation/retention on a real sshd host, additional detection families and measured performance budgets. See [agent operations](docs/AGENT_OPERATIONS.md), [backup and restore](docs/BACKUP_RESTORE.md), [Linux collector](docs/LINUX_COLLECTOR.md), [systemd packaging](packaging/systemd/README.md), [loopback API](docs/LOOPBACK_API.md) and [detection rules](docs/DETECTION_RULES.md) for what the code does today.
+Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, live Linux service installation verification and live journal rotation/retention behavior on a real sshd host, additional detection families, and measured performance budgets for Windows endpoint cost and the fleet server profile. A local SQLite benchmark baseline is measured in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); it is not a Windows or fleet gate. See [agent operations](docs/AGENT_OPERATIONS.md), [backup and restore](docs/BACKUP_RESTORE.md), [Linux collector](docs/LINUX_COLLECTOR.md), [systemd packaging](packaging/systemd/README.md), [loopback API](docs/LOOPBACK_API.md) and [detection rules](docs/DETECTION_RULES.md) for what the code does today.
 
 ## Quick start (synthetic demo)
 
@@ -59,6 +59,7 @@ python3 tools/check_docs.py
 | [Data model](docs/DATA_MODEL.md) and [API contract](docs/API_SPECIFICATION.md) | Event identity, durable receipts and fleet analyst access |
 | [Roadmap](docs/ROADMAP.md) | Phase gates from collection to detection and release |
 | [Repository structure](docs/REPOSITORY_STRUCTURE.md) | Component boundaries and engineering standards |
+| [Local benchmark baseline](docs/BENCHMARKS.md) | Repro harness, measured Linux baseline and limits of local SQLite measurements |
 | [Testing strategy](docs/TESTING_STRATEGY.md) | Reproducible evidence and proposed performance budgets |
 
 See [contribution guidelines](CONTRIBUTING.md) and the [MIT license](LICENSE).

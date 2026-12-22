@@ -54,6 +54,17 @@ Admission evaluates the versioned authentication rules (`auth_failure_burst_then
 
 `sentinel-api --database sentinel.db` opens SQLite and serves an embedded analyst explorer on `127.0.0.1:8787` by default. Non-loopback bind addresses are refused. API routes require a bearer token stored in `<database>.token` with mode `0600` on Unix; the CLI prints a one-time URL with the token in the fragment so the UI can store it in `sessionStorage`. The analyzer can filter by occurrence or receipt window, code, outcome, account, source IP and generation, page with keyset cursors, inspect normalized and raw evidence, review gap records, triage incidents (notes and status transitions) and manage maintenance suppressions. See [LOOPBACK_API.md](LOOPBACK_API.md) for the contract.
 
+## Local benchmark
+
+`sentinel-bench` creates a fresh SQLite spool, admits deterministic synthetic Windows `4624`/`4625` and Linux `1001`/`1002` events through `Store::admit`, and reports admission throughput, query p50/p95 latency, database bytes and health counters. It refuses an existing database path.
+
+```bash
+cargo run --release -p sentinel-agent --bin sentinel-bench -- \
+  --database /tmp/sentinel-bench.db --events 10000 --query-iterations 200 --json
+```
+
+Defaults are `sentinel-bench.db`, 10000 events and 200 query iterations; omit `--json` for human-readable lines and delete the fresh database afterwards. See [BENCHMARKS.md](BENCHMARKS.md) for the workload, a measured Linux baseline, what it does not cover and how to compare commits. It is not a Windows or fleet budget gate.
+
 ## Not implemented yet
 
-Windows service installation and removal, Windows ACL configuration for the token file, clean-VM privilege and rollover verification, live Linux service installation verification and live journal rotation/retention behavior verification on an sshd host, non-authentication detection rules (sensitive execution, elevation/file changes), advanced telemetry, anomaly scoring, a multi-analyst server identity and measured resource budgets. Native Windows collection has only been compiled and tested in CI here, and the Linux collector has been unit-tested plus smoke-tested with an empty sshd journal; both still require the clean-VM/live-host tests described in the [testing strategy](TESTING_STRATEGY.md) before release acceptance.
+Windows service installation and removal, Windows ACL configuration for the token file, clean-VM privilege and rollover verification, live Linux service installation verification and live journal rotation/retention behavior verification on an sshd host, non-authentication detection rules (sensitive execution, elevation/file changes), advanced telemetry, anomaly scoring, a multi-analyst server identity and Windows endpoint-cost plus fleet resource budgets (the local SQLite baseline is in [BENCHMARKS.md](BENCHMARKS.md), but it does not cover those profiles). Native Windows collection has only been compiled and tested in CI here, and the Linux collector has been unit-tested plus smoke-tested with an empty sshd journal; both still require the clean-VM/live-host tests described in the [testing strategy](TESTING_STRATEGY.md) before release acceptance.
