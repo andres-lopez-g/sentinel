@@ -29,16 +29,33 @@ pub const AUTH_BURST_THEN_SUCCESS: RuleDefinition = RuleDefinition {
     base_impact: 70,
 };
 
-/// Tuning parameters of the authentication rule.
+/// Sustained failed logon burst on the same endpoint, target account and
+/// source IP, without requiring a later successful logon.
+pub const AUTH_FAILURE_BURST: RuleDefinition = RuleDefinition {
+    id: "auth_failure_burst",
+    family: "authentication",
+    version: "1.0.0",
+    title: "Ráfaga sostenida de fallos de inicio de sesión",
+    description: "Al menos 10 fallos en 5 minutos para el mismo host, cuenta e IP origen, sin requerir un éxito posterior.",
+    base_impact: 50,
+};
+
+/// Tuning parameters of the authentication rules.
 pub const FAILURE_THRESHOLD: usize = 5;
 pub const BURST_WINDOW_MINUTES: i64 = 5;
 pub const FOLLOWUP_WINDOW_MINUTES: i64 = 10;
 /// Corroboration component awarded when the evidence chain is complete.
 pub const AUTH_CHAIN_CORROBORATION: u8 = 15;
 
+/// Tuning parameters of the sustained failure-burst rule.
+pub const FAILURE_BURST_THRESHOLD: usize = 10;
+pub const FAILURE_BURST_WINDOW_MINUTES: i64 = 5;
+/// Corroboration component awarded when the burst window is complete.
+pub const AUTH_FAILURE_BURST_CORROBORATION: u8 = 15;
+
 /// Static catalog of rules implemented by the current release.
-pub fn catalog() -> [RuleDefinition; 1] {
-    [AUTH_BURST_THEN_SUCCESS]
+pub fn catalog() -> [RuleDefinition; 2] {
+    [AUTH_BURST_THEN_SUCCESS, AUTH_FAILURE_BURST]
 }
 
 /// Minimal typed facts the authentication rule needs about one logon record.
@@ -135,7 +152,89 @@ pub fn match_auth_burst_then_success(
     None
 }
 
-/// Alert fingerprint includes the rule version and triggering success record.
+/// Deterministic evidence chain for one sustained authentication failure burst.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthFailureBurstMatch {
+    pub rule: RuleDefinition,
+    /// All failures inside the selected five-minute window, including the trigger.
+    pub failures: Vec<LogonObservation>,
+    /// Most recent failure in the window (the triggering record).
+    pub trigger: LogonObservation,
+    pub window_start: DateTime<Utc>,
+    pub window_end: DateTime<Utc>,
+}
+
+impl AuthFailureBurstMatch {
+    pub fn window_minutes(&self) -> i64 {
+        (self.window_end - self.window_start).num_minutes()
+    }
+}
+
+fn valid_source_ip(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && trimmed != "-"
+}
+
+/// Match "at least ten failures in five minutes" for the same host, account
+/// (ASCII case-insensitive) and source IP, without requiring a later success.
+///
+/// `trigger` is the most recent failure of the window and becomes the alert
+/// trigger. `failures` supplies candidate observations (normally all stored
+/// failures for the key); `trigger` is always included exactly once even if
+/// the caller did not pass it in `failures`. Receipt order is irrelevant; only
+/// occurrence time is used. A missing or placeholder source IP never matches.
+/// All in-window failures are retained chronologically, including extras above
+/// the threshold.
+pub fn match_auth_failure_burst(
+    trigger: &LogonObservation,
+    failures: &[LogonObservation],
+) -> Option<AuthFailureBurstMatch> {
+    if trigger.host.trim().is_empty()
+        || trigger.account.trim().is_empty()
+        || !valid_source_ip(&trigger.source_ip)
+    {
+        return None;
+    }
+    let window_start = trigger.occurred_at - Duration::minutes(FAILURE_BURST_WINDOW_MINUTES);
+    let trigger_key = trigger.key();
+    let mut candidates: Vec<LogonObservation> = failures
+        .iter()
+        .filter(|failure| {
+            failure.key() != trigger_key
+                && failure.host == trigger.host
+                && !failure.host.trim().is_empty()
+                && !failure.account.trim().is_empty()
+                && failure.account.eq_ignore_ascii_case(&trigger.account)
+                && valid_source_ip(&failure.source_ip)
+                && failure.source_ip == trigger.source_ip
+                && failure.occurred_at >= window_start
+                && failure.occurred_at <= trigger.occurred_at
+        })
+        .cloned()
+        .collect();
+    candidates.push(trigger.clone());
+    candidates.sort_by(|left, right| {
+        left.occurred_at
+            .cmp(&right.occurred_at)
+            .then_with(|| left.generation.cmp(&right.generation))
+            .then_with(|| left.record_id.cmp(&right.record_id))
+    });
+    if candidates.len() < FAILURE_BURST_THRESHOLD {
+        return None;
+    }
+    let first = candidates.first()?.occurred_at;
+    Some(AuthFailureBurstMatch {
+        rule: AUTH_FAILURE_BURST,
+        failures: candidates,
+        trigger: trigger.clone(),
+        window_start: first,
+        window_end: trigger.occurred_at,
+    })
+}
+
+/// Alert fingerprint includes the rule version and the triggering record:
+/// the successful logon for the chain rule, or the most recent failure for the
+/// sustained failure-burst rule.
 pub fn alert_fingerprint(rule: &RuleDefinition, success: &LogonObservation) -> String {
     format!("{}:v{}:{}", rule.id, rule.version, success.key())
 }
@@ -193,6 +292,15 @@ pub fn score_auth_burst(asset_criticality: u8) -> RiskBreakdown {
     RiskBreakdown::compute(
         AUTH_BURST_THEN_SUCCESS.base_impact,
         AUTH_CHAIN_CORROBORATION,
+        asset_criticality,
+    )
+}
+
+/// Score a sustained authentication failure burst with complete window evidence.
+pub fn score_auth_failure_burst(asset_criticality: u8) -> RiskBreakdown {
+    RiskBreakdown::compute(
+        AUTH_FAILURE_BURST.base_impact,
+        AUTH_FAILURE_BURST_CORROBORATION,
         asset_criticality,
     )
 }
@@ -369,5 +477,198 @@ mod tests {
         assert_eq!(auth.total, 85);
         assert_eq!(auth.level, RiskLevel::Critical);
         assert_eq!(score_auth_burst(15).total, 100);
+    }
+
+    fn failure_at(record_id: &str, occurred_at: DateTime<Utc>) -> LogonObservation {
+        let mut item = failure(record_id, "2026-12-22T00:00:00Z");
+        item.occurred_at = occurred_at;
+        item
+    }
+
+    fn burst_failures(trigger_time: DateTime<Utc>, count: usize) -> Vec<LogonObservation> {
+        (0..count)
+            .map(|index| {
+                let offset = count - index;
+                failure_at(
+                    &index.to_string(),
+                    trigger_time - Duration::seconds(offset as i64),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn failure_burst_requires_ten_failures_and_includes_the_trigger() {
+        let trigger_time = at("2026-12-22T12:10:00Z");
+        let trigger = failure_at("t", trigger_time);
+        let eight = burst_failures(trigger_time, 8);
+        let mut nine = eight.clone();
+        nine.push(trigger.clone());
+        assert!(match_auth_failure_burst(&trigger, &nine).is_none());
+
+        // Nine other failures plus the trigger fill the threshold whether the
+        // trigger is repeated in the candidate list or not.
+        let nine_others = burst_failures(trigger_time, 9);
+        let matched = match_auth_failure_burst(&trigger, &nine_others).unwrap();
+        assert_eq!(matched.rule, AUTH_FAILURE_BURST);
+        assert_eq!(matched.failures.len(), FAILURE_BURST_THRESHOLD);
+        assert_eq!(matched.trigger.record_id, "t");
+        assert_eq!(matched.window_end, trigger_time);
+        assert_eq!(matched.window_start, trigger_time - Duration::seconds(9));
+        let mut ten = nine_others.clone();
+        ten.push(trigger.clone());
+        let matched = match_auth_failure_burst(&trigger, &ten).unwrap();
+        assert_eq!(matched.failures.len(), FAILURE_BURST_THRESHOLD);
+        assert_eq!(
+            matched
+                .failures
+                .iter()
+                .filter(|item| item.key() == trigger.key())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn failure_burst_window_boundaries_are_inclusive_and_older_failures_do_not_count() {
+        let trigger_time = at("2026-12-22T12:10:00Z");
+        let trigger = failure_at("t", trigger_time);
+        let mut nine: Vec<_> = (1..=9)
+            .map(|index| {
+                failure_at(
+                    &format!("old-{index}"),
+                    trigger_time - Duration::seconds(index * 20),
+                )
+            })
+            .collect();
+
+        // Exactly five minutes before the trigger still counts.
+        nine[0] = failure_at(
+            "old-1",
+            trigger_time - Duration::minutes(FAILURE_BURST_WINDOW_MINUTES),
+        );
+        assert!(match_auth_failure_burst(&trigger, &nine).is_some());
+
+        // One second beyond the five-minute boundary does not count.
+        nine[0] = failure_at(
+            "old-1",
+            trigger_time - Duration::minutes(FAILURE_BURST_WINDOW_MINUTES) - Duration::seconds(1),
+        );
+        assert!(match_auth_failure_burst(&trigger, &nine).is_none());
+
+        // Failures after the trigger are ignored for this trigger.
+        let later = failure_at("later", trigger_time + Duration::seconds(1));
+        let mut with_later = nine.clone();
+        with_later.push(later);
+        assert!(match_auth_failure_burst(&trigger, &with_later).is_none());
+    }
+
+    #[test]
+    fn failure_burst_requires_same_host_case_insensitive_account_and_source_ip() {
+        let trigger_time = at("2026-12-22T12:10:00Z");
+        let mut trigger = failure_at("t", trigger_time);
+        trigger.account = "J.Doe".to_string();
+        let base = burst_failures(trigger_time, 9);
+        assert!(match_auth_failure_burst(&trigger, &base).is_some());
+
+        for mutate in [
+            |item: &mut LogonObservation| item.host = "lab-win-02".to_string(),
+            |item: &mut LogonObservation| item.source_ip = "198.51.100.7".to_string(),
+            |item: &mut LogonObservation| item.account = "alice".to_string(),
+        ] {
+            let mut failures = base.clone();
+            mutate(&mut failures[0]);
+            assert!(match_auth_failure_burst(&trigger, &failures).is_none());
+        }
+
+        // Missing or placeholder source IPs never match.
+        let mut missing_ip = base.clone();
+        for item in &mut missing_ip {
+            item.source_ip = "-".to_string();
+        }
+        let mut dash_trigger = trigger.clone();
+        dash_trigger.source_ip = "-".to_string();
+        assert!(match_auth_failure_burst(&dash_trigger, &missing_ip).is_none());
+        let mut empty_ip = trigger.clone();
+        empty_ip.source_ip = "   ".to_string();
+        assert!(match_auth_failure_burst(&empty_ip, &base).is_none());
+    }
+
+    #[test]
+    fn failure_burst_sorts_evidence_chronologically_and_keeps_extras() {
+        let trigger_time = at("2026-12-22T12:00:12Z");
+        let trigger = failure_at("f11", trigger_time);
+        let ordered: Vec<_> = (0..11)
+            .map(|index| {
+                failure_at(
+                    &format!("f{index}"),
+                    trigger_time - Duration::seconds(11 - index),
+                )
+            })
+            .collect();
+        let unordered = vec![
+            ordered[4].clone(),
+            ordered[0].clone(),
+            ordered[9].clone(),
+            ordered[2].clone(),
+            ordered[7].clone(),
+            ordered[1].clone(),
+            ordered[10].clone(),
+            ordered[5].clone(),
+            ordered[3].clone(),
+            ordered[8].clone(),
+            ordered[6].clone(),
+        ];
+        let matched = match_auth_failure_burst(&trigger, &unordered).unwrap();
+        let ids: Vec<&str> = matched
+            .failures
+            .iter()
+            .map(|item| item.record_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11"]
+        );
+        assert_eq!(matched.window_start, trigger_time - Duration::seconds(11));
+        assert_eq!(matched.window_end, trigger_time);
+        assert_eq!(matched.window_minutes(), 0);
+        assert_eq!(matched.trigger.record_id, "f11");
+    }
+
+    #[test]
+    fn failure_burst_fingerprint_and_catalog_are_versioned() {
+        let trigger = failure_at("10", at("2026-12-22T12:10:00Z"));
+        let fingerprint = alert_fingerprint(&AUTH_FAILURE_BURST, &trigger);
+        assert!(fingerprint.starts_with("auth_failure_burst:v1.0.0:demo-1:10"));
+        let mut versioned = AUTH_FAILURE_BURST;
+        versioned.version = "1.1.0";
+        assert_ne!(fingerprint, alert_fingerprint(&versioned, &trigger));
+        let mut other = trigger.clone();
+        other.record_id = "11".to_string();
+        assert_ne!(fingerprint, alert_fingerprint(&AUTH_FAILURE_BURST, &other));
+
+        assert_eq!(AUTH_FAILURE_BURST.id, "auth_failure_burst");
+        assert_eq!(AUTH_FAILURE_BURST.family, "authentication");
+        assert_eq!(AUTH_FAILURE_BURST.version, "1.0.0");
+        assert_eq!(AUTH_FAILURE_BURST.base_impact, 50);
+
+        let rules = catalog();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].id, "auth_failure_burst_then_success");
+        assert_eq!(rules[1].id, "auth_failure_burst");
+    }
+
+    #[test]
+    fn failure_burst_score_is_high_with_explainable_components() {
+        let score = score_auth_failure_burst(0);
+        assert_eq!(score.base_rule_impact, 50);
+        assert_eq!(score.corroboration, 15);
+        assert_eq!(score.asset_criticality, 0);
+        assert_eq!(score.total, 65);
+        assert_eq!(score.level, RiskLevel::High);
+        let boosted = score_auth_failure_burst(20);
+        assert_eq!(boosted.total, 85);
+        assert_eq!(boosted.level, RiskLevel::Critical);
+        assert_eq!(score_auth_failure_burst(60).total, 100);
     }
 }
