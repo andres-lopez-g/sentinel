@@ -11,6 +11,7 @@ This page defines the functional scope, prerequisites, verification evidence, se
 - **Journal health**: checks global journal coverage (`--min-coverage-hours`, default 24) and silence (`--max-silence-hours`, default 24), recording `journal_coverage_low` and `journal_silence` gaps independently of read failures and deduplicating them per reason and interval.
 - **Detection and incidents**: evaluates the two versioned authentication rules (`auth_failure_burst_then_success` and `auth_failure_burst`) for Windows `4624`/`4625` and Linux `1001`/`1002`, scores alerts, groups alerts into incidents, and supports notes, status transitions, timeline history and time-boxed suppressions. See [DETECTION_RULES.md](DETECTION_RULES.md).
 - **Loopback API and explorer** (`sentinel-api`): loopback-only listener on `127.0.0.1:8787` by default, bearer-token authentication on `/api/v1/*`, token file mode `0600`, embedded analyst explorer at `/`, security headers on static responses, event filters and evidence detail, incident triage, and API routes for rules, alerts and suppressions. See [LOOPBACK_API.md](LOOPBACK_API.md).
+- **Native Rune desktop console** (`sentinel-ui`): Linux alpha desktop client built with the Rune framework (pinned git revision in `apps/ui/Cargo.toml`, separate Cargo workspace and `Cargo.lock`, excluded from the root/Windows workspace). It consumes the loopback API over plain HTTP with a bearer token held only in memory and provides collector health, gaps, incident triage (alerts, score components, evidence links, timeline, notes, guarded transitions), event filters/cursor pagination/detail, and suppression create/revoke. `--help`/`--version` exit without opening a window; debug builds render deterministic demo scenes headlessly with `--snap`/`--tree`. It is included in the release tarball and installer and documented in [RUNE_UI.md](RUNE_UI.md).
 - **Backup and restore**: `sentinel-backup` writes a consistent SQLite online snapshot while the collector or API keeps the database open in WAL mode, verifies file integrity and excludes the API token. Restore steps and retention guidance are in [BACKUP_RESTORE.md](BACKUP_RESTORE.md).
 - **Hardened systemd units**: `packaging/systemd/sentinel-agent.service` and `sentinel-api.service` run as the unprivileged `sentinel` user, grant journal read access through `SupplementaryGroups=systemd-journal`, and apply filesystem, capability, namespace and syscall hardening. Installation and verification steps are in [packaging/systemd/README.md](../packaging/systemd/README.md).
 - **Local benchmark** (`sentinel-bench`): deterministic synthetic spool run measuring admission throughput, explorer query latency, database bytes and health counters. The measured Linux baseline is in [BENCHMARKS.md](BENCHMARKS.md).
@@ -23,7 +24,8 @@ This page defines the functional scope, prerequisites, verification evidence, se
 - Advanced telemetry and detection: process/network/audit/eBPF sources, sensitive-execution or elevation-file rules, and additional authentication rule families.
 - Clean-host systemd installation, `systemd-analyze verify` and N−1 upgrade/rollback rehearsal; the units ship hardened but are not installed or verified on a clean host by this work.
 - Live journald rotation, vacuum and retention transitions against a running `sshd` service, reboot/cursor-loss drills at scale, non-systemd `auth.log` tailing and non-OpenSSH SSH daemons. The live smoke injects OpenSSH-shaped messages with `logger -t sshd`; it does not start `sshd`.
-- A suppression management screen in the explorer: suppression endpoints exist and are tested in the API, but the current explorer does not include a dedicated suppression UI; use the API or another client until it is added.
+- Native desktop builds for macOS or Windows: Rune supports other platforms, but only the Linux native target of `sentinel-ui` is built and verified here; `apps/ui` is not part of the root workspace or Windows CI. The visible native window was also not manually inspected in a desktop session for this evidence run (verification used headless Rune renders and Runtime tests).
+- Native UI time-range filters, CSV/JSON export, event-list auto-refresh and a revocation confirmation dialog: the embedded web explorer keeps range filters and CSV/JSON export; the native console refreshes health/gaps/incidents/suppressions every 5 seconds and loads/paginates events on demand. `sentinel-ui` has one dark theme and no token persistence/keychain integration.
 - A scheduled SQLite retention/vacuum job, backup scheduling, backup encryption/compression/upload or off-host replication. `agent-core` has the retention/rollup/vacuum path and tests, but the alpha binaries do not run it on a timer.
 - Token rotation UI or per-analyst identities; rotation is an operator file operation described below.
 
@@ -34,8 +36,8 @@ This page defines the functional scope, prerequisites, verification evidence, se
 | Operating system | Linux booted with systemd and journald. Verified on CachyOS with systemd journal; other distributions are not yet in the verification matrix. |
 | OpenSSH logging | OpenSSH authentication messages must reach the journal with `SYSLOG_IDENTIFIER` `sshd` or `sshd-session` (the default on current systemd distributions when `sshd` logs to syslog/journald). |
 | Journal permissions | The collector identity must be able to read the journal without root: add the service user to `systemd-journal` (the unit also sets `SupplementaryGroups=systemd-journal`) or grant an equivalent ACL. Verify with `journalctl --no-pager -o json -n 1` as that user. |
-| Binaries | `sentinel-agent`, `sentinel-api`, `sentinel-backup` for deployment; `sentinel-replay`, `sentinel-bench` for demo and verification. The smoke script expects all five in `SENTINEL_BIN_DIR` (default `target/release`). |
-| Runtime tools | `journalctl` for the agent; `curl` and `python3` for the smoke script; `logger` (or equivalent syslog writer) for `--live-journal`. The explorer is embedded in `sentinel-api` and needs no Node.js runtime or frontend server. |
+| Binaries | `sentinel-agent`, `sentinel-api`, `sentinel-backup` for deployment; `sentinel-replay`, `sentinel-bench` for demo and verification; `sentinel-ui` is the native Rune desktop console shipped in the release tarball (not required by systemd units). The smoke script expects the five service/CLI binaries in `SENTINEL_BIN_DIR` (default `target/release`). |
+| Runtime tools | `journalctl` for the agent; `curl` and `python3` for the smoke script; `logger` (or equivalent syslog writer) for `--live-journal`. The explorer is embedded in `sentinel-api` and needs no Node.js runtime or frontend server. `sentinel-ui` needs Rune's Linux runtime libraries (`libxkbcommon0`, `libxkbcommon-x11-0`, `libwayland-client0` on Debian/Ubuntu, plus `mesa-vulkan-drivers` for software Vulkan/X11) and a Wayland/X11 session for a visible window; headless `--snap` needs no display. |
 | Storage | A writable state directory owned by the service user (`/var/lib/sentinel` with mode `0700` for the systemd units). Keep free space for the SQLite database plus `-wal`/`-shm` sidecars and backups. |
 
 ### Relevant flags and defaults
@@ -56,6 +58,9 @@ This page defines the functional scope, prerequisites, verification evidence, se
 | `sentinel-backup` | `--database FILE` / `--output FILE` | `sentinel.db` / required | Source must exist; output must not exist or resolve to the source. |
 | `sentinel-bench` | `--database FILE` | `sentinel-bench.db` | Must be a fresh path. |
 | `sentinel-bench` | `--events N` / `--query-iterations N` / `--json` | `10000` / `200` / off | `--json` prints one compact JSON summary line. |
+| `sentinel-ui` | `--url URL` | `http://127.0.0.1:8787` (or `SENTINEL_API_URL`) | Must be `http://` loopback (`127.0.0.0/8`, `::1`, `localhost`); non-loopback is rejected. |
+| `sentinel-ui` | `--token TOKEN` / `--token-file FILE` | none / `./sentinel.db.token` | Precedence: `--token`, `SENTINEL_TOKEN`, `--token-file`, default file. Missing default file opens the token gate; token is kept in memory only. |
+| `sentinel-ui` | `--help`, `--version` | exit 0 on stdout | Work without a display, token or database. Debug builds also accept Rune flags (`--snap`, `--scene`, `--tree`, `--size`, `--list-scenes`). |
 
 ## Quickstart
 
@@ -76,6 +81,12 @@ cargo build --release -p sentinel-agent --bins -p sentinel-api
 # Open the printed http://127.0.0.1:8787/#token=... URL in a local browser, or:
 curl -s -H "Authorization: Bearer $(cat /tmp/sentinel-demo.db.token)" \
   http://127.0.0.1:8787/api/v1/health
+
+# 3b. Or use the native Rune desktop console (Linux; release tarball or build with
+#     CARGO_TARGET_DIR="$PWD/target" cargo build --release --locked --manifest-path apps/ui/Cargo.toml)
+./target/release/sentinel-ui \
+  --url http://127.0.0.1:8787 \
+  --token-file /tmp/sentinel-demo.db.token
 
 # 4. Collect from the real journal (continuous, default 1 s poll)
 ./target/release/sentinel-agent \
@@ -120,6 +131,11 @@ CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-alpha-smoke-target \
 | `cargo clippy --workspace --all-targets -- -D warnings` | Pass |
 | `cargo test --workspace --all-targets` | Pass (workspace unit, contract and integration tests, including `apps/agent/tests/linux_agent.rs` on Linux) |
 | `python3 tools/check_docs.py` | Pass |
+| `cargo fmt --manifest-path apps/ui/Cargo.toml -- --check` | Pass |
+| `cargo clippy --manifest-path apps/ui/Cargo.toml --all-targets -- -D warnings` | Pass |
+| `cargo test --manifest-path apps/ui/Cargo.toml` | Pass (16 unit tests, 5 headless Runtime tests, 1 live API test skipped without env; see below) |
+| Live loopback API integration test (`tests/live_api.rs`) against real `sentinel-api` | Pass (health, gaps, rules, incidents, event detail, filtered events, cursor pagination, `409` PATCH conflict, suppression POST/GET/DELETE and `404`) |
+| Headless Rune scenes (`--snap` at 1440×900 and 900×700 logical sizes) | Pass, 16 non-empty PNGs (8 scenes × 2 sizes; Rune's default 2× headless scale yields 2880×1800 and 1800×1400 pixels) in `/tmp/opencode/rune-ui-shots/` (not committed) |
 | `bash -n scripts/linux-alpha-smoke.sh` | Pass; `shellcheck` is not installed on this host so it was not run |
 | `scripts/linux-alpha-smoke.sh` (default, fake `journalctl`) | `SMOKE OK` |
 | `scripts/linux-alpha-smoke.sh --live-journal` (real journald + `logger -t sshd`) | `SMOKE OK` |
@@ -210,18 +226,54 @@ SMOKE OK
 
 The live run confirmed that `logger -t sshd` writes `SYSLOG_IDENTIFIER=sshd` to the real journal, the real `sentinel-agent` continuous loop admitted all six unique-user facts on the real hostname `cachyos-x8664`, the real loopback API returned them with `linux.journal` health and one critical incident with six evidence links, and the stored bookmark/cursor path works against live journal cursors.
 
+### Native Rune UI verification
+
+`apps/ui` is a separate Cargo workspace (`sentinel-ui 0.1.0-alpha.1`) pinned to Rune revision
+`7f40006c050642790dcbb3131b7b3709561e350b`. The following was executed on the same Linux host
+using `CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-rune-ui-app-target` for the UI workspace and
+`CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-rune-ui-target` for the root binaries:
+
+```bash
+cargo fmt --manifest-path apps/ui/Cargo.toml -- --check
+cargo clippy --manifest-path apps/ui/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path apps/ui/Cargo.toml
+
+# CLI without opening a window or reading the token
+target/debug/sentinel-ui --version   # sentinel-ui 0.1.0-alpha.1
+target/debug/sentinel-ui --list-scenes
+for scene in dashboard incident events event-detail suppressions degraded token connection-error; do
+  target/debug/sentinel-ui --snap "/tmp/opencode/rune-ui-shots/${scene}-1440.png" --scene "$scene" --size 1440x900
+  target/debug/sentinel-ui --snap "/tmp/opencode/rune-ui-shots/${scene}-900.png" --scene "$scene" --size 900x700
+done
+
+# Live API round trip
+target/debug/sentinel-replay --database /tmp/opencode/rune-ui-live/sentinel.db --linux-demo
+target/debug/sentinel-api --database /tmp/opencode/rune-ui-live/sentinel.db \
+  --bind 127.0.0.1:8787 --token-file /tmp/opencode/rune-ui-live/sentinel.db.token &
+SENTINEL_TEST_API_URL=http://127.0.0.1:8787 \
+SENTINEL_TEST_TOKEN_FILE=/tmp/opencode/rune-ui-live/sentinel.db.token \
+  cargo test --manifest-path apps/ui/Cargo.toml --test live_api -- --nocapture
+# live API ok: source=linux.journal facts=21 incidents=1 event=demo-...:s=demo;i=7002;b=demo
+```
+
+The live API server log confirmed `GET` health/gaps/rules/incidents/events/event detail/suppressions,
+`PATCH /api/v1/incidents/1` returning `409` for a stale revision, `POST /api/v1/suppressions` returning
+`201`, `DELETE /api/v1/suppressions/1` returning `204`, and a second delete returning `404`. The
+synthetic database was cleaned up after the test and no suppression was left active.
+
 ### Evidence limitations
 
 - The default agent check uses a fake `journalctl` wrapper; it validates the binary, SQLite admission, bookmark, detection and health-probe path deterministically, not journald itself. The `--live-journal` run closes the gap for real journald writes and reads on this host.
 - The live run injects OpenSSH-format messages with `logger -t sshd` from an unprivileged account because `sshd` is installed but inactive on this machine and no root was assumed. It does not exercise a running `sshd` daemon, real SSH sessions, `sshd-session` from the real binary, or real `sshd` service restart.
 - The live smoke runs the agent with `--min-coverage-hours 0 --max-silence-hours 0` to avoid coupling the live assertion to this host's journal history; coverage/silence gaps are covered by unit/integration tests and by the deterministic fake-journal health probes, not by a live journal retention or silence transition.
 - Live journald rotation, vacuum and stale-cursor recovery against a real rotated journal were not exercised; the stale-cursor path is covered by `apps/agent/tests/linux_agent.rs`.
+- The native Rune console was verified headlessly (`Runtime`, `--snap`, `--tree`) and through its HTTP client against a real `sentinel-api`; its visible Wayland/X11 window was not interactively inspected in a desktop session during this run, and no macOS/Windows build was attempted. It uses Rune's pinned git dependency, so building it requires fetching that revision from GitHub (or a configured mirror) the first time.
 - All evidence comes from one CachyOS machine, not a clean-host install or a distribution matrix. Systemd unit installation/hardening was not applied with root here; review the unit files and [packaging/systemd/README.md](../packaging/systemd/README.md) before deployment.
 
 ## Security and operations
 
 - **Loopback only:** `sentinel-api` rejects any bind address outside `127.0.0.0/8` and `::1`. It has no TLS and no non-loopback mode. Do not expose `127.0.0.1:8787` through a reverse proxy, port-forward, container publish or firewall rule without adding authentication and transport security first. Use on-host access or local SSH port forwarding.
-- **Bearer token:** generate or load the token from `<database>.token` (or `--token-file`); permissions are enforced to `0600` on Unix, and a missing file is created with 256 bits of randomness. The token is accepted only in the `Authorization: Bearer` header; the explorer takes it from the URL fragment `#token=...` and keeps it in `sessionStorage`. The API startup log prints the one-time explorer URL once, so restrict who can read `journalctl -u sentinel-api`. Never commit, paste or copy the token into shared logs.
+- **Bearer token:** generate or load the token from `<database>.token` (or `--token-file`); permissions are enforced to `0600` on Unix, and a missing file is created with 256 bits of randomness. The token is accepted only in the `Authorization: Bearer` header; the explorer takes it from the URL fragment `#token=...` and keeps it in `sessionStorage`. `sentinel-ui` reads it from `--token`, `SENTINEL_TOKEN`, `--token-file` or the default `sentinel.db.token`, keeps it in memory only and never prints or writes it; it rejects non-loopback URLs and has no TLS. The API startup log prints the one-time explorer URL once, so restrict who can read `journalctl -u sentinel-api`. Never commit, paste or copy the token into shared logs.
 - **Token rotation:** stop `sentinel-api`, delete the token file while the service is stopped, and start the API again; it creates a new token and prints a new one-time URL. Existing browser sessions must re-authenticate. The backup snapshot does not include the token, so restoring a database on another host requires a fresh token.
 - **Least privilege:** the systemd units run as the dedicated non-login `sentinel` user, never root. Journal read access comes from `SupplementaryGroups=systemd-journal`. The units drop capabilities (`CapabilityBoundingSet=`, `AmbientCapabilities=`), use `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `UMask=0077`, `StateDirectory=sentinel` mode `0700`, restricted address families (`AF_UNIX` for the agent, `AF_UNIX AF_INET AF_INET6` for the API) and a system-service syscall filter. Keep the state directory owned by `sentinel:sentinel` and do not loosen these settings without reviewing the journal socket and state-directory access.
 - **Backup and recovery:** take consistent snapshots with `sentinel-backup` rather than copying a live `sentinel.db`; it includes committed WAL frames and excludes the token. Store backups in a `0700` directory, protect them like the live database (raw event evidence and account names are present), apply storage encryption/access controls, keep dated copies off-host and periodically restore one into an isolated path to verify it. Stop the agent and API before a manual restore and remove stale `-wal`/`-shm` sidecars. See [BACKUP_RESTORE.md](BACKUP_RESTORE.md) for the full procedure.

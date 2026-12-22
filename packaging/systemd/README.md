@@ -5,14 +5,17 @@ This directory contains hardened systemd units for the Linux local profile:
 - `sentinel-agent.service` — runs the journal collector (`journalctl` over OpenSSH `sshd`/`sshd-session` messages) as the unprivileged `sentinel` user.
 - `sentinel-api.service` — serves the loopback-only HTTP API and embedded analyst explorer on `127.0.0.1:8787`.
 
+The release tarball also contains the native Rune desktop console `sentinel-ui` (Linux alpha). It is a desktop app, not a service, so there is **no systemd unit for it**; `install.sh` installs the binary into `${PREFIX}/bin` when present in the source binaries directory.
+
 Both services share the SQLite database `/var/lib/sentinel/sentinel.db` in WAL mode. The collector writes facts, raw events, bookmarks and incidents; the API reads them and appends analyst workflow changes (notes, status transitions, suppressions).
 
 ## Linux alpha quickstart
 
 ```bash
-# 1. Build the five release binaries
+# 1. Build the five release service/CLI binaries and the native Rune desktop UI
 cargo build --release --locked -p sentinel-agent --bins
 cargo build --release --locked -p sentinel-api
+CARGO_TARGET_DIR="$PWD/target" cargo build --release --locked --manifest-path apps/ui/Cargo.toml
 
 # 2. Install binaries/units and enable + start both services as root
 sudo ./packaging/systemd/install.sh --enable
@@ -51,9 +54,13 @@ sudo ./packaging/systemd/install.sh --enable
 
 What `packaging/systemd/install.sh` does:
 
-- Copies the five Linux binaries (`sentinel-agent`, `sentinel-api`,
+- Copies the five Linux service/CLI binaries (`sentinel-agent`, `sentinel-api`,
   `sentinel-replay`, `sentinel-backup`, `sentinel-bench`) with mode `0755` into
-  `${PREFIX}/bin` (default `/usr/local/bin`, or `--bin-dir DIR`).
+  `${PREFIX}/bin` (default `/usr/local/bin`, or `--bin-dir DIR`), and also
+  installs `sentinel-ui` with mode `0755` when it is present in the source
+  binaries directory (the release tarball includes it). A partial build without
+  `sentinel-ui` prints a warning and installs the five service binaries; it does
+  not fail. No systemd unit is installed for the desktop UI.
 - Creates the `sentinel` system group/user if missing (system account, home
   `/var/lib/sentinel`, nologin shell) and adds it to `systemd-journal` when that
   group exists. It never creates `/var/lib/sentinel` itself; systemd's
@@ -83,7 +90,7 @@ Manual equivalent (use if you prefer not to run the script):
 
 ```bash
 install -d /usr/local/bin
-for binary in sentinel-agent sentinel-api sentinel-replay sentinel-backup sentinel-bench; do
+for binary in sentinel-agent sentinel-api sentinel-replay sentinel-backup sentinel-bench sentinel-ui; do
   install -m 0755 "target/release/$binary" "/usr/local/bin/$binary"
 done
 useradd --system --no-create-home --home-dir /var/lib/sentinel \
@@ -117,7 +124,7 @@ TOKEN=$(sudo cat /var/lib/sentinel/sentinel.db.token)
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/v1/health
 ```
 
-The explorer URL is printed once at API startup with the token in the URL fragment (`http://127.0.0.1:8787/#token=...`). Since startup output goes to the journal, anyone who can read `journalctl -u sentinel-api` can see that line; it never prints the token on later request logs. Use the token file plus the fixed URL if you prefer.
+The explorer URL is printed once at API startup with the token in the URL fragment (`http://127.0.0.1:8787/#token=...`). Since startup output goes to the journal, anyone who can read `journalctl -u sentinel-api` can see that line; it never prints the token on later request logs. Use the token file plus the fixed URL if you prefer, including for the native console: `sentinel-ui --url http://127.0.0.1:8787 --token-file /var/lib/sentinel/sentinel.db.token` (needs read access to the `0600` token file, for example run it as the desktop user after copying the token to a user-only file, or use `--token`/the in-app connection screen; see [docs/RUNE_UI.md](../../docs/RUNE_UI.md)).
 
 ## State, permissions and rotation
 

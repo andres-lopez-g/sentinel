@@ -54,6 +54,10 @@ Admission evaluates the versioned authentication rules (`auth_failure_burst_then
 
 `sentinel-api --database sentinel.db` opens SQLite and serves an embedded analyst explorer on `127.0.0.1:8787` by default. Non-loopback bind addresses are refused. API routes require a bearer token stored in `<database>.token` with mode `0600` on Unix; the CLI prints a one-time URL with the token in the fragment so the UI can store it in `sessionStorage`. The analyzer can filter by occurrence or receipt window, code, outcome, account, source IP and generation, page with keyset cursors, inspect normalized and raw evidence, review gap records, triage incidents (notes and status transitions) and manage maintenance suppressions. See [LOOPBACK_API.md](LOOPBACK_API.md) for the contract.
 
+## Native Rune desktop console
+
+`sentinel-ui` is the native Linux alpha desktop client for the same loopback API, built with Rune in the separate `apps/ui` Cargo workspace. Run `sentinel-ui --url http://127.0.0.1:8787 --token-file /var/lib/sentinel/sentinel.db.token` (or `--token`, `SENTINEL_TOKEN`, or paste the token in the connection screen). It keeps the token in memory, rejects non-loopback URLs, refreshes health/gaps/incidents/rules/suppressions every 5 seconds while active, and provides incident triage, event filtering/cursor pagination/detail, and suppression create/revoke. `--help`/`--version` work without a display; debug builds accept Rune's `--snap`/`--scene`/`--tree` flags for deterministic demo scenes. See [RUNE_UI.md](RUNE_UI.md) for build, runtime library requirements, scenes, verification and limits.
+
 ## Local benchmark
 
 `sentinel-bench` creates a fresh SQLite spool, admits deterministic synthetic Windows `4624`/`4625` and Linux `1001`/`1002` events through `Store::admit`, and reports admission throughput, query p50/p95 latency, database bytes and health counters. It refuses an existing database path.
