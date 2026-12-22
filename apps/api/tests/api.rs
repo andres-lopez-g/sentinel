@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,15 +17,20 @@ struct TempDb {
     path: PathBuf,
 }
 
+static NEXT_DB: AtomicU64 = AtomicU64::new(0);
+
 impl TempDb {
     fn new() -> Self {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let sequence = NEXT_DB.fetch_add(1, Ordering::Relaxed);
         Self {
-            path: std::env::temp_dir()
-                .join(format!("sentinel-api-{}-{nanos}.db", std::process::id())),
+            path: std::env::temp_dir().join(format!(
+                "sentinel-api-{}-{nanos}-{sequence}.db",
+                std::process::id()
+            )),
         }
     }
 }
