@@ -111,7 +111,7 @@ Example health:
   "raw_bytes": 46715,
   "fact_count": 33,
   "server_time": "2026-12-22T20:05:45.416335256Z",
-  "version": "0.1.0"
+  "version": "0.1.0-alpha.1"
 }
 ```
 
