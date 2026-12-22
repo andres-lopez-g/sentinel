@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::body::{to_bytes, Body};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use sentinel_agent_core::Store;
 use sentinel_api::{build_router, load_or_create_token, validate_bind, AppState};
 use sentinel_protocol::parse_event_xml;
@@ -76,6 +76,73 @@ fn make_event(
         .replace("192.0.2.14", ip);
     let event = parse_event_xml(&xml, "lab-1").unwrap();
     (event, xml)
+}
+
+fn make_logon(
+    success: bool,
+    record_id: &str,
+    time: &str,
+    user: &str,
+    ip: &str,
+) -> (sentinel_protocol::NormalizedEvent, String) {
+    let xml = if success {
+        fixture("4624.xml")
+            .replace(
+                "<EventRecordID>1729</EventRecordID>",
+                &format!("<EventRecordID>{record_id}</EventRecordID>"),
+            )
+            .replace("2026-01-10T15:04:05.123456700Z", time)
+            .replace("sample-user", user)
+            .replace(
+                "<Data Name=\"IpAddress\">192.0.2.14</Data>",
+                &format!("<Data Name=\"IpAddress\">{ip}</Data>"),
+            )
+    } else {
+        fixture("4625.xml")
+            .replace(
+                "<EventRecordID>1730</EventRecordID>",
+                &format!("<EventRecordID>{record_id}</EventRecordID>"),
+            )
+            .replace("2026-01-10T15:06:11.5000000Z", time)
+            .replace("bad-user", user)
+            .replace(
+                "<Data Name=\"IpAddress\">-</Data>",
+                &format!("<Data Name=\"IpAddress\">{ip}</Data>"),
+            )
+    };
+    let event = parse_event_xml(&xml, "lab-1").unwrap();
+    (event, xml)
+}
+
+fn seeded_detection_state() -> (TempDb, Arc<AppState>) {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let base = "2026-01-10T15:00:00Z".parse::<DateTime<Utc>>().unwrap();
+    for offset in 1..=5 {
+        let occurred = base + Duration::minutes(offset);
+        let time = occurred.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let (event, xml) = make_logon(
+            false,
+            &(100 + offset as u64).to_string(),
+            &time,
+            "j.doe",
+            "203.0.113.45",
+        );
+        store
+            .admit(&event, &xml, occurred + Duration::seconds(1))
+            .unwrap();
+    }
+    let success_time = base + Duration::minutes(10);
+    let time = success_time.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let (event, xml) = make_logon(true, "110", &time, "j.doe", "203.0.113.45");
+    store
+        .admit(&event, &xml, success_time + Duration::seconds(1))
+        .unwrap();
+    let state = Arc::new(AppState {
+        store: Mutex::new(store),
+        token: "test-token-0123456789abcdef0123456789abcdef".to_string(),
+    });
+    (db, state)
 }
 
 fn seeded_state() -> (TempDb, Arc<AppState>) {
@@ -329,6 +396,306 @@ async fn gaps_endpoint_and_open_filter_work() {
     let (status, _, body) = call(&app, Method::GET, "/api/v1/gaps", token, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json(&body)["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn detection_api_exposes_rules_incidents_alerts_and_workflow() {
+    let (_db, state) = seeded_detection_state();
+    let app = build_router(state.clone());
+    let token = Some(state.token.as_str());
+
+    let (status, _, body) = call(&app, Method::GET, "/api/v1/rules", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(json(&body)["error"]["code"], "unauthorized");
+
+    let (status, _, body) = call(&app, Method::GET, "/api/v1/rules", token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let rules = json(&body);
+    assert_eq!(rules["items"].as_array().unwrap().len(), 1);
+    assert_eq!(rules["items"][0]["id"], "auth_failure_burst_then_success");
+    assert_eq!(rules["items"][0]["version"], "1.0.0");
+    assert_eq!(rules["items"][0]["base_impact"], 70);
+
+    let (status, _, body) = call(&app, Method::GET, "/api/v1/incidents", token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let incidents = json(&body);
+    assert_eq!(incidents["items"].as_array().unwrap().len(), 1);
+    let incident = &incidents["items"][0];
+    let incident_id = incident["id"].as_i64().unwrap();
+    assert_eq!(incident["status"], "open");
+    assert_eq!(incident["severity"], "critical");
+    assert_eq!(incident["risk_score"], 85);
+    assert_eq!(incident["revision"], 1);
+    assert_eq!(incident["alert_count"], 1);
+
+    let (status, _, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/incidents/{incident_id}"),
+        token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let detail = json(&body);
+    assert_eq!(detail["incident"]["id"], incident_id);
+    assert_eq!(detail["alerts"][0]["rule_version"], "1.0.0");
+    assert_eq!(detail["alerts"][0]["evidence"].as_array().unwrap().len(), 6);
+    assert_eq!(detail["alerts"][0]["evidence"][0]["role"], "trigger");
+    assert_eq!(detail["timeline"][0]["kind"], "alert");
+    let alert_id = detail["alerts"][0]["id"].as_i64().unwrap();
+
+    let (status, _, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/alerts?incident_id={incident_id}"),
+        token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["items"].as_array().unwrap().len(), 1);
+
+    let (status, _, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/alerts/{alert_id}"),
+        token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["evidence"].as_array().unwrap().len(), 6);
+
+    let (status, _, body) = call(&app, Method::GET, "/api/v1/alerts/9999", token, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json(&body)["error"]["code"], "not_found");
+    let (status, _, _) = call(&app, Method::GET, "/api/v1/alerts/abc", token, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = call(&app, Method::GET, "/api/v1/alerts?limit=201", token, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = call(
+        &app,
+        Method::GET,
+        "/api/v1/alerts?incident_id=abc",
+        token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Notes: append note, optimistic concurrency conflict and validation.
+    let (status, _, body) = call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/incidents/{incident_id}/notes"),
+        token,
+        Some(serde_json::json!({"expected_revision": 1, "actor": "analista", "note": "revisando"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let noted = json(&body);
+    assert_eq!(noted["incident"]["revision"], 2);
+    assert_eq!(noted["timeline"].as_array().unwrap().len(), 2);
+    assert_eq!(noted["timeline"][1]["kind"], "note");
+    assert_eq!(noted["timeline"][1]["actor"], "analista");
+
+    let (status, _, body) = call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/incidents/{incident_id}/notes"),
+        token,
+        Some(serde_json::json!({"expected_revision": 1, "note": "stale"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json(&body)["error"]["code"], "revision_conflict");
+
+    let (status, _, _) = call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/incidents/{incident_id}/notes"),
+        token,
+        Some(serde_json::json!({"expected_revision": 2})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Status transitions with expected revision, reason on reopen.
+    let (status, _, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/incidents/{incident_id}"),
+        token,
+        Some(serde_json::json!({"expected_revision": 2, "status": "weird"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/incidents/{incident_id}"),
+        token,
+        Some(serde_json::json!({"expected_revision": 1, "status": "investigating"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _, body) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/incidents/{incident_id}"),
+        token,
+        Some(serde_json::json!({"expected_revision": 2, "status": "investigating", "actor": "analista"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["incident"]["status"], "investigating");
+    assert_eq!(json(&body)["incident"]["revision"], 3);
+
+    let (status, _, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/incidents/{incident_id}"),
+        token,
+        Some(serde_json::json!({"expected_revision": 3, "status": "closed"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _, body) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/incidents/{incident_id}"),
+        token,
+        Some(serde_json::json!({"expected_revision": 3, "status": "resolved", "reason": "contenido"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["incident"]["revision"], 4);
+
+    let (status, _, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/incidents/{incident_id}"),
+        token,
+        Some(serde_json::json!({"expected_revision": 4, "status": "open"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _, body) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/incidents/{incident_id}"),
+        token,
+        Some(serde_json::json!({"expected_revision": 4, "status": "open", "reason": "nueva evidencia"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["incident"]["status"], "open");
+    assert_eq!(json(&body)["incident"]["revision"], 5);
+
+    let (status, _, _) = call(&app, Method::GET, "/api/v1/incidents/abc", token, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = call(&app, Method::GET, "/api/v1/incidents/9999", token, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = call(&app, Method::GET, "/api/v1/incidents?limit=0", token, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = call(
+        &app,
+        Method::PATCH,
+        "/api/v1/incidents/9999",
+        token,
+        Some(serde_json::json!({"expected_revision": 1, "status": "investigating"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Suppressions: create, list and revoke.
+    let (status, _, body) = call(&app, Method::GET, "/api/v1/suppressions", token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["items"].as_array().unwrap().len(), 0);
+
+    let (status, _, _) = call(
+        &app,
+        Method::POST,
+        "/api/v1/suppressions",
+        token,
+        Some(serde_json::json!({
+            "rule_id": "unknown",
+            "reason": "x",
+            "expires_at": "2030-01-01T00:00:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _, _) = call(
+        &app,
+        Method::POST,
+        "/api/v1/suppressions",
+        token,
+        Some(serde_json::json!({
+            "rule_id": "auth_failure_burst_then_success",
+            "reason": "x",
+            "expires_at": "no-es-fecha"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _, body) = call(
+        &app,
+        Method::POST,
+        "/api/v1/suppressions",
+        token,
+        Some(serde_json::json!({
+            "rule_id": "auth_failure_burst_then_success",
+            "host": "lab-win-01",
+            "account": "j.doe",
+            "reason": "prueba controlada",
+            "created_by": "analista",
+            "expires_at": "2030-01-01T00:00:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created = json(&body);
+    let suppression_id = created["id"].as_i64().unwrap();
+    assert_eq!(created["rule_id"], "auth_failure_burst_then_success");
+    assert_eq!(created["active"], true);
+
+    let (status, _, body) = call(&app, Method::GET, "/api/v1/suppressions", token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["items"].as_array().unwrap().len(), 1);
+
+    let (status, _, body) = call(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/suppressions/{suppression_id}"),
+        token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(body.is_empty());
+
+    let (status, _, _) = call(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/suppressions/{suppression_id}"),
+        token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _, body) = call(&app, Method::GET, "/api/v1/suppressions", token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["items"][0]["active"], false);
+    assert!(!json(&body)["items"][0]["revoked_at"].is_null());
 }
 
 #[test]

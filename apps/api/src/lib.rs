@@ -14,15 +14,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use axum::extract::rejection::QueryRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use sentinel_agent_core::{EventPage, EventSummary, Gap, Health, Store, StoreError};
+use sentinel_agent_core::{
+    rules, Alert, AlertDetail, EventPage, EventSummary, Gap, Health, Incident, IncidentDetail,
+    IncidentStatus, NewSuppression, Store, StoreError, Suppression,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -53,16 +56,24 @@ pub enum ApiError {
     BadRequest(String),
     Unauthorized,
     NotFound,
+    Conflict(String),
     Internal(String),
 }
 
 impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> Self {
-        eprintln!(
-            "{}",
-            json!({"component": "store", "level": "error", "error": error.to_string()})
-        );
-        ApiError::Internal("no se pudo consultar la base local".to_string())
+        match error {
+            StoreError::NotFound(_) => ApiError::NotFound,
+            StoreError::Conflict(message) => ApiError::Conflict(message),
+            StoreError::InvalidInput(message) => ApiError::BadRequest(message),
+            error => {
+                eprintln!(
+                    "{}",
+                    json!({"component": "store", "level": "error", "error": error.to_string()})
+                );
+                ApiError::Internal("no se pudo consultar la base local".to_string())
+            }
+        }
     }
 }
 
@@ -78,8 +89,9 @@ impl IntoResponse for ApiError {
             ApiError::NotFound => (
                 StatusCode::NOT_FOUND,
                 "not_found",
-                "el evento no existe o expiro".to_string(),
+                "el recurso no existe o expiro".to_string(),
             ),
+            ApiError::Conflict(message) => (StatusCode::CONFLICT, "revision_conflict", message),
             ApiError::Internal(detail) => {
                 eprintln!(
                     "{}",
@@ -170,6 +182,20 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/events", get(events))
         .route("/events/{generation}/{record_id}", get(event_detail))
         .route("/gaps", get(gaps))
+        .route("/rules", get(list_rules))
+        .route("/incidents", get(list_incidents))
+        .route(
+            "/incidents/{id}",
+            get(incident_detail).patch(update_incident),
+        )
+        .route("/incidents/{id}/notes", post(add_note))
+        .route("/alerts", get(list_alerts))
+        .route("/alerts/{id}", get(alert_detail))
+        .route(
+            "/suppressions",
+            get(list_suppressions).post(create_suppression),
+        )
+        .route("/suppressions/{id}", delete(delete_suppression))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token))
         .with_state(state);
 
@@ -198,6 +224,42 @@ struct HealthResponse {
 #[derive(Deserialize, Default)]
 struct GapsParams {
     open: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct LimitParams {
+    limit: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct AlertsParams {
+    incident_id: Option<String>,
+    limit: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IncidentUpdateBody {
+    expected_revision: i64,
+    status: String,
+    actor: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NoteBody {
+    expected_revision: i64,
+    note: String,
+    actor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SuppressionBody {
+    rule_id: String,
+    host: Option<String>,
+    account: Option<String>,
+    reason: String,
+    created_by: Option<String>,
+    expires_at: String,
 }
 
 async fn index() -> Response {
@@ -294,6 +356,173 @@ async fn gaps(
     };
     let gaps: Vec<Gap> = run_db(state, move |store| store.gaps(only_open)).await?;
     Ok(Json(json!({ "items": gaps })).into_response())
+}
+
+fn parse_limit(value: Option<&str>) -> Result<usize, ApiError> {
+    let Some(raw) = value.map(str::trim).filter(|item| !item.is_empty()) else {
+        return Ok(50);
+    };
+    let limit = raw
+        .parse::<usize>()
+        .map_err(|_| ApiError::BadRequest("limit debe ser un entero".to_string()))?;
+    if !(1..=200).contains(&limit) {
+        return Err(ApiError::BadRequest(
+            "limit debe estar entre 1 y 200".to_string(),
+        ));
+    }
+    Ok(limit)
+}
+
+fn parse_id(kind: &str, raw: &str) -> Result<i64, ApiError> {
+    raw.trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or_else(|| ApiError::BadRequest(format!("{kind} invalido")))
+}
+
+async fn list_rules() -> Json<serde_json::Value> {
+    Json(json!({ "items": rules() }))
+}
+
+async fn list_incidents(
+    State(state): State<Arc<AppState>>,
+    params: Result<Query<LimitParams>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Query(params) =
+        params.map_err(|_| ApiError::BadRequest("query string invalida".to_string()))?;
+    let limit = parse_limit(params.limit.as_deref())?;
+    let incidents: Vec<Incident> = run_db(state, move |store| store.incidents(limit)).await?;
+    Ok(Json(json!({ "items": incidents })))
+}
+
+async fn incident_detail(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<IncidentDetail>, ApiError> {
+    let id = parse_id("id de incidente", &id)?;
+    let detail = run_db(state, move |store| store.incident_detail(id)).await?;
+    detail.map(Json).ok_or(ApiError::NotFound)
+}
+
+async fn update_incident(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    payload: Result<Json<IncidentUpdateBody>, JsonRejection>,
+) -> Result<Json<IncidentDetail>, ApiError> {
+    let id = parse_id("id de incidente", &id)?;
+    let Json(body) = payload
+        .map_err(|rejection| ApiError::BadRequest(format!("cuerpo JSON invalido: {rejection}")))?;
+    let status = IncidentStatus::parse(body.status.trim()).ok_or_else(|| {
+        ApiError::BadRequest(format!(
+            "status invalido '{}' (usa open, investigating, resolved o closed)",
+            body.status
+        ))
+    })?;
+    let actor = body.actor.unwrap_or_else(|| "analyst".to_string());
+    let reason = body.reason;
+    let at = Utc::now();
+    let detail = run_db(state, move |store| {
+        store.transition_incident(
+            id,
+            body.expected_revision,
+            status,
+            &actor,
+            reason.as_deref(),
+            at,
+        )
+    })
+    .await?;
+    Ok(Json(detail))
+}
+
+async fn add_note(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    payload: Result<Json<NoteBody>, JsonRejection>,
+) -> Result<Json<IncidentDetail>, ApiError> {
+    let id = parse_id("id de incidente", &id)?;
+    let Json(body) = payload
+        .map_err(|rejection| ApiError::BadRequest(format!("cuerpo JSON invalido: {rejection}")))?;
+    let actor = body.actor.unwrap_or_else(|| "analyst".to_string());
+    let at = Utc::now();
+    let detail = run_db(state, move |store| {
+        store.add_note(id, body.expected_revision, &actor, &body.note, at)
+    })
+    .await?;
+    Ok(Json(detail))
+}
+
+async fn list_alerts(
+    State(state): State<Arc<AppState>>,
+    params: Result<Query<AlertsParams>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Query(params) =
+        params.map_err(|_| ApiError::BadRequest("query string invalida".to_string()))?;
+    let limit = parse_limit(params.limit.as_deref())?;
+    let incident_id = params
+        .incident_id
+        .as_deref()
+        .map(|value| parse_id("incident_id", value))
+        .transpose()?;
+    let alerts: Vec<Alert> = run_db(state, move |store| store.alerts(incident_id, limit)).await?;
+    Ok(Json(json!({ "items": alerts })))
+}
+
+async fn alert_detail(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<AlertDetail>, ApiError> {
+    let id = parse_id("id de alerta", &id)?;
+    let detail = run_db(state, move |store| store.alert_detail(id)).await?;
+    detail.map(Json).ok_or(ApiError::NotFound)
+}
+
+async fn list_suppressions(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let now = Utc::now();
+    let items: Vec<Suppression> = run_db(state, move |store| store.list_suppressions(now)).await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn create_suppression(
+    State(state): State<Arc<AppState>>,
+    payload: Result<Json<SuppressionBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<Suppression>), ApiError> {
+    let Json(body) = payload
+        .map_err(|rejection| ApiError::BadRequest(format!("cuerpo JSON invalido: {rejection}")))?;
+    let expires_at = DateTime::parse_from_rfc3339(body.expires_at.trim())
+        .map(|moment| moment.with_timezone(&Utc))
+        .map_err(|_| {
+            ApiError::BadRequest("expires_at debe ser una fecha RFC 3339 valida".to_string())
+        })?;
+    let created_by = body.created_by.unwrap_or_else(|| "analyst".to_string());
+    let input = NewSuppression {
+        rule_id: body.rule_id,
+        host: body.host,
+        account: body.account,
+        reason: body.reason,
+        created_by,
+        expires_at,
+    };
+    let at = Utc::now();
+    let created = run_db(state, move |store| store.create_suppression(input, at)).await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn delete_suppression(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    let id = parse_id("id de supresion", &id)?;
+    let at = Utc::now();
+    let removed = run_db(state, move |store| store.revoke_suppression(id, at)).await?;
+    if removed {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NotFound)
+    }
 }
 
 async fn run_db<T, F>(state: Arc<AppState>, operation: F) -> Result<T, ApiError>
