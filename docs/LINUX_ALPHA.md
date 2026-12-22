@@ -1,6 +1,6 @@
 # Linux alpha (`0.1.0-alpha.1`)
 
-This page defines the functional scope, prerequisites, verification evidence, security rules and known limits of the Linux single-host alpha. It builds on the local-only model in [LOCAL_PROFILE.md](LOCAL_PROFILE.md): one machine, one SQLite spool, one loopback interface and no central server. The release line is `0.1.0-alpha.1`; `/api/v1/health` reports the crate version compiled into the API binary (`0.1.0` on the evidence commit).
+This page defines the functional scope, prerequisites, verification evidence, security rules and known limits of the Linux single-host alpha. It builds on the local-only model in [LOCAL_PROFILE.md](LOCAL_PROFILE.md): one machine, one SQLite spool, one loopback interface and no central server. The release line is `0.1.0-alpha.1`; `/api/v1/health` reports the crate version compiled into the API binary (`0.1.0-alpha.1`).
 
 ## Scope
 
