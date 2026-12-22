@@ -8,8 +8,9 @@
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, OptionalExtension, Transaction};
 use sentinel_detection::{
-    alert_fingerprint, match_auth_burst_then_success, score_auth_burst, LogonObservation,
-    RiskBreakdown, RiskLevel, RuleDefinition, BURST_WINDOW_MINUTES, FOLLOWUP_WINDOW_MINUTES,
+    alert_fingerprint, match_auth_burst_then_success, match_auth_failure_burst, score_auth_burst,
+    score_auth_failure_burst, AuthFailureBurstMatch, LogonObservation, RiskBreakdown, RiskLevel,
+    RuleDefinition, BURST_WINDOW_MINUTES, FAILURE_BURST_WINDOW_MINUTES, FOLLOWUP_WINDOW_MINUTES,
 };
 use sentinel_protocol::{NormalizedEvent, Outcome};
 use serde::{Deserialize, Serialize};
@@ -157,8 +158,10 @@ pub struct Suppression {
 }
 
 /// Evaluate newly admitted events. Success logons trigger a match; failure
-/// logons re-evaluate later successes in their window for out-of-order arrival.
-/// Windows `4624`/`4625` and Linux SSH `1001`/`1002` share the same rule.
+/// logons re-evaluate later successes in their window for out-of-order
+/// arrival, evaluate the sustained failure-burst rule for the new failure, and
+/// re-evaluate later failure triggers within five minutes for out-of-order
+/// arrival. Windows `4624`/`4625` and Linux SSH `1001`/`1002` share both rules.
 pub(crate) fn evaluate_event(
     transaction: &Transaction<'_>,
     event: &NormalizedEvent,
@@ -177,6 +180,14 @@ pub(crate) fn evaluate_event(
             let successes = load_successes(transaction, &observation, horizon)?;
             for success in successes {
                 evaluate_success(transaction, &success, received_at)?;
+            }
+            evaluate_failure_burst_trigger(transaction, &observation, received_at)?;
+            let burst_horizon =
+                observation.occurred_at + Duration::minutes(FAILURE_BURST_WINDOW_MINUTES);
+            let later_triggers =
+                load_later_failure_triggers(transaction, &observation, burst_horizon)?;
+            for trigger in later_triggers {
+                evaluate_failure_burst_trigger(transaction, &trigger, received_at)?;
             }
             Ok(())
         }
@@ -247,6 +258,61 @@ fn load_failures(
             success.source_ip,
             format_time(success.occurred_at - lookback),
             format_time(success.occurred_at),
+        ],
+        map_observation,
+    )?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+fn load_burst_failures(
+    transaction: &Transaction<'_>,
+    trigger: &LogonObservation,
+) -> Result<Vec<LogonObservation>, StoreError> {
+    let window = Duration::minutes(FAILURE_BURST_WINDOW_MINUTES);
+    let mut statement = transaction.prepare(
+        "SELECT generation, record_id, host, account, source_ip, occurred_at
+         FROM fact
+         WHERE host = ?1 AND account = ?2 COLLATE NOCASE AND source_ip = ?3
+           AND code IN ('4625', '1002') AND outcome = 'failure'
+           AND occurred_at >= ?4 AND occurred_at <= ?5
+         ORDER BY occurred_at ASC, generation ASC, CAST(record_id AS INTEGER) ASC",
+    )?;
+    let rows = statement.query_map(
+        params![
+            trigger.host,
+            trigger.account,
+            trigger.source_ip,
+            format_time(trigger.occurred_at - window),
+            format_time(trigger.occurred_at),
+        ],
+        map_observation,
+    )?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+fn load_later_failure_triggers(
+    transaction: &Transaction<'_>,
+    failure: &LogonObservation,
+    horizon: DateTime<Utc>,
+) -> Result<Vec<LogonObservation>, StoreError> {
+    let mut statement = transaction.prepare(
+        "SELECT generation, record_id, host, account, source_ip, occurred_at
+         FROM fact
+         WHERE host = ?1 AND account = ?2 COLLATE NOCASE AND source_ip = ?3
+           AND code IN ('4625', '1002') AND outcome = 'failure'
+           AND occurred_at >= ?4 AND occurred_at <= ?5
+           AND NOT (generation = ?6 AND record_id = ?7)
+         ORDER BY occurred_at ASC, generation ASC, CAST(record_id AS INTEGER) ASC",
+    )?;
+    let rows = statement.query_map(
+        params![
+            failure.host,
+            failure.account,
+            failure.source_ip,
+            format_time(failure.occurred_at),
+            format_time(horizon),
+            failure.generation,
+            failure.record_id,
         ],
         map_observation,
     )?;
@@ -345,6 +411,119 @@ fn evaluate_success(
         params![incident_id, format_time(received_at), body, alert_id],
     )?;
     audit(transaction, received_at, "alert_created", &fingerprint)?;
+    Ok(())
+}
+
+fn evaluate_failure_burst_trigger(
+    transaction: &Transaction<'_>,
+    trigger: &LogonObservation,
+    received_at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    let failures = load_burst_failures(transaction, trigger)?;
+    let Some(matched) = match_auth_failure_burst(trigger, &failures) else {
+        return Ok(());
+    };
+    let fingerprint = alert_fingerprint(&matched.rule, &matched.trigger);
+    if let Some(alert_id) = existing_alert_id(transaction, &fingerprint)? {
+        sync_failure_burst_evidence(transaction, alert_id, &matched)?;
+        return Ok(());
+    }
+    if is_suppressed(
+        transaction,
+        matched.rule.id,
+        &matched.trigger.host,
+        &matched.trigger.account,
+        received_at,
+    )? {
+        if !suppression_audit_exists(transaction, &fingerprint)? {
+            audit(transaction, received_at, "alert_suppressed", &fingerprint)?;
+        }
+        return Ok(());
+    }
+
+    let score = score_auth_failure_burst(0);
+    let incident_id = group_or_create_incident(
+        transaction,
+        &matched.rule,
+        &matched.trigger.host,
+        &matched.trigger.account,
+        score,
+        received_at,
+    )?;
+    let matched_count = i64::try_from(matched.failures.len()).unwrap_or(i64::MAX);
+    transaction.execute(
+        "INSERT INTO alert (
+            fingerprint, rule_id, rule_version, rule_family, host, account,
+            source_ip, trigger_generation, trigger_record_id, incident_id,
+            risk_score, risk_level, score_json, matched_count,
+            window_start, window_end, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        params![
+            fingerprint,
+            matched.rule.id,
+            matched.rule.version,
+            matched.rule.family,
+            matched.trigger.host,
+            matched.trigger.account,
+            matched.trigger.source_ip,
+            matched.trigger.generation,
+            matched.trigger.record_id,
+            incident_id,
+            score.total,
+            risk_level_name(score.level),
+            serde_json::to_string(&score)?,
+            matched_count,
+            format_time(matched.window_start),
+            format_time(matched.window_end),
+            format_time(received_at),
+        ],
+    )?;
+    let alert_id = transaction.last_insert_rowid();
+    insert_failure_burst_evidence(transaction, alert_id, &matched)?;
+    let body = format!(
+        "{} v{} · score {} ({})",
+        matched.rule.id,
+        matched.rule.version,
+        score.total,
+        risk_level_name(score.level)
+    );
+    transaction.execute(
+        "INSERT INTO case_entry (incident_id, at, kind, actor, body, alert_id)
+         VALUES (?1, ?2, 'alert', 'system', ?3, ?4)",
+        params![incident_id, format_time(received_at), body, alert_id],
+    )?;
+    audit(transaction, received_at, "alert_created", &fingerprint)?;
+    Ok(())
+}
+
+fn insert_failure_burst_evidence(
+    transaction: &Transaction<'_>,
+    alert_id: i64,
+    matched: &AuthFailureBurstMatch,
+) -> Result<(), StoreError> {
+    insert_trigger_evidence(transaction, alert_id, &matched.trigger)?;
+    let trigger_key = matched.trigger.key();
+    for failure in matched
+        .failures
+        .iter()
+        .filter(|failure| failure.key() != trigger_key)
+    {
+        insert_failure_evidence(transaction, alert_id, failure)?;
+    }
+    Ok(())
+}
+
+fn sync_failure_burst_evidence(
+    transaction: &Transaction<'_>,
+    alert_id: i64,
+    matched: &AuthFailureBurstMatch,
+) -> Result<(), StoreError> {
+    insert_failure_burst_evidence(transaction, alert_id, matched)?;
+    let count = i64::try_from(matched.failures.len()).unwrap_or(i64::MAX);
+    transaction.execute(
+        "UPDATE alert SET matched_count = MAX(matched_count, ?1) WHERE id = ?2",
+        params![count, alert_id],
+    )?;
     Ok(())
 }
 
