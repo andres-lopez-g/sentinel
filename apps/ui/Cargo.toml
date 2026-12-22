@@ -12,6 +12,8 @@ publish = false
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "7f40006c050642790dcbb3131b7b3709561e350b" }
+rune-fx = { git = "https://github.com/anomalyco/rune", rev = "7f40006c050642790dcbb3131b7b3709561e350b" }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "7f40006c050642790dcbb3131b7b3709561e350b" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }

@@ -387,6 +387,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-fx"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=7f40006c050642790dcbb3131b7b3709561e350b#7f40006c050642790dcbb3131b7b3709561e350b"
+dependencies = [
+ "bytemuck",
+ "rune-gpu",
+ "rune-motion",
+ "rune-staging",
+]
+
+[[package]]
 name = "rune-gpu"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=7f40006c050642790dcbb3131b7b3709561e350b#7f40006c050642790dcbb3131b7b3709561e350b"
@@ -964,6 +975,8 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "chrono",
  "rune",
+ "rune-fx",
+ "rune-gpu",
  "serde",
  "serde_json",
 ]

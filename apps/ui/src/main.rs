@@ -10,6 +10,7 @@ use std::env;
 use std::process::ExitCode;
 
 use sentinel_ui::cli::{EnvDefaults, Parsed, USAGE, parse_args, resolve_config};
+use sentinel_ui::gfx::Gfx;
 use sentinel_ui::state::{LaunchConfig, State, State as UiState};
 use sentinel_ui::view;
 
@@ -64,7 +65,7 @@ fn main() -> ExitCode {
     spec.setup = Some(State::setup);
     spec.poll = Some(State::poll);
 
-    let app = rune::App::new(spec);
+    let app = rune::App::new(spec).compositor(Gfx::default());
     let handle = app.handle();
     let init_config = config;
     app.init(move || State::new(init_config))
