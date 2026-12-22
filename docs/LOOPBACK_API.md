@@ -21,7 +21,7 @@ cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --de
 cargo run -p sentinel-api -- --database sentinel.db
 ```
 
-The second command prints `Sentinel explorer: http://127.0.0.1:8787/#token=<token>`. Open it in a browser. The demo dataset contains 33 events, including five failed network logons followed by a successful one for `j.doe` from `203.0.113.45`.
+The second command prints `Sentinel explorer: http://127.0.0.1:8787/#token=<token>`. Open it in a browser. The demo dataset contains 33 events, including five failed network logons in five minutes followed by a successful one for `j.doe` from `203.0.113.45`; it raises one critical incident with six evidence links.
 
 Equivalent with `curl`:
 
@@ -39,6 +39,16 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/v1/health
 | `GET /api/v1/events` | Bearer | Filtered, keyset-paginated facts in descending `received_at` order. |
 | `GET /api/v1/events/{generation}/{record_id}` | Bearer | Fact summary, normalized event and raw XML when raw retention still holds it. |
 | `GET /api/v1/gaps` | Bearer | Gap records. `?open=1` (or `true`) returns only unresolved gaps. |
+| `GET /api/v1/rules` | Bearer | Versioned rule catalog with IDs, families, titles and base impact. |
+| `GET /api/v1/incidents` | Bearer | Recent incidents (`limit` 1..=200, default 50) with status, severity, score, revision and alert count. |
+| `GET /api/v1/incidents/{id}` | Bearer | Incident, grouped alerts with evidence links and append-only timeline. |
+| `PATCH /api/v1/incidents/{id}` | Bearer | Status transition with `expected_revision`, optional `actor` and `reason`. |
+| `POST /api/v1/incidents/{id}/notes` | Bearer | Append an analyst note with `expected_revision` and `note` (optional `actor`). |
+| `GET /api/v1/alerts` | Bearer | Alert summaries; optional `incident_id` filter and `limit` 1..=200. |
+| `GET /api/v1/alerts/{id}` | Bearer | One alert with ordered evidence links (trigger first). |
+| `GET /api/v1/suppressions` | Bearer | Maintenance suppressions with computed `active` state. |
+| `POST /api/v1/suppressions` | Bearer | Create a time-boxed suppression scoped by rule and optional host/account. |
+| `DELETE /api/v1/suppressions/{id}` | Bearer | Revoke a suppression early; `404` when absent or already revoked. |
 
 ### `GET /api/v1/events` parameters
 
@@ -54,7 +64,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/v1/health
 | `limit` | Page size, `1..=200`, default `50`. |
 | `cursor` | Opaque cursor from the previous page's `next_cursor`. |
 
-Responses use a stable error envelope (`400` invalid query, `401` missing/bad token, `404` missing event, `500` internal):
+Responses use a stable error envelope (`400` invalid query/body, `401` missing/bad token, `404` missing resource, `409` optimistic revision conflict, `500` internal):
 
 ```json
 {
@@ -105,6 +115,27 @@ Example health:
 }
 ```
 
+### Incidents, alerts and workflow
+
+`GET /api/v1/incidents/{id}` returns an incident object, its alerts flattened with an `evidence` array of `(generation, record_id, role, occurred_at)` links, and the timeline ordered by time and entry ID. Role is `trigger` for the successful logon and `failure` for burst evidence. See [DETECTION_RULES.md](DETECTION_RULES.md) for matching windows, score components and grouping rules.
+
+`PATCH /api/v1/incidents/{id}` request body:
+
+```json
+{
+  "expected_revision": 2,
+  "status": "investigating",
+  "actor": "analista",
+  "reason": "revisando el origen"
+}
+```
+
+Allowed transitions are `open -> investigating -> resolved -> closed`; `resolved -> open` and `closed -> open` require a non-empty `reason`. A stale revision returns `409` with `{"error":{"code":"revision_conflict"}}`. Invalid transitions, empty notes, unknown statuses, malformed JSON or unknown rule IDs return `400` with the same error envelope.
+
+`POST /api/v1/incidents/{id}/notes` accepts `{"expected_revision": 3, "note": "texto", "actor": "analista"}` and returns the updated incident detail. `actor` defaults to `analyst` when omitted.
+
+`POST /api/v1/suppressions` accepts `rule_id`, `reason`, `expires_at` (RFC 3339, must be in the future) and optional `host`, `account`, `created_by`; it returns `201` with the created record. `GET /api/v1/suppressions` reports `active = revoked_at is null && expires_at > now`. Suppressions affect new alerts only and never delete existing alerts, evidence or timeline entries.
+
 ### Event detail and retention
 
 Evidence detail returns the summary, the normalized v1 event parsed deterministically from the stored XML, the raw XML and `raw_expired`. Raw XML expires after 30 days by default while facts survive for 12 months; after expiry the detail endpoint keeps returning the summary with `raw_expired: true` and `normalized: null`.
@@ -137,7 +168,8 @@ The example above shows the post-expiry shape. While raw XML is retained, `raw_e
 
 ## Explorer features
 
-- Health cards and gap table refresh automatically every 5 seconds while the tab is visible; events refresh on demand.
+- Health cards and gap table refresh automatically every 5 seconds while the tab is visible; events refresh on demand and the incident list refreshes with the polling loop.
+- An incidents table shows severity, risk score, status, host, account and update time. Opening an incident shows its alerts, score components, evidence links (which open the linked event detail), and the append-only timeline. Analysts can append notes and apply guarded status transitions from the dialog.
 - Filters cover occurrence window, code, outcome, account, source IP, generation and page size. Results preserve filters and use keyset cursors for "Cargar más".
 - Row selection opens a native `<dialog>` with the normalized event and raw XML evidence; rows are keyboard accessible and updates are announced through `aria-live`.
 - Current page can be exported as CSV or JSON in the browser.
@@ -155,5 +187,5 @@ cargo run -p sentinel-agent --bin sentinel-replay -- \
 
 - Clean Windows VM verification of service identity, Event Log permissions, channel rollover and performance budgets.
 - Windows ACL implementation for the token file (Unix `0600` is enforced).
-- Authentication beyond a local bearer token, TLS, or any non-loopback listening mode.
-- Linux journal collection and detection/incident workflows.
+- Authentication beyond a local bearer token, TLS, or any non-loopback listening mode, and real per-analyst identities (the workflow `actor` is a caller-provided label).
+- Linux journal collection and additional detection families beyond the authentication rule.

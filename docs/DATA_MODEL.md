@@ -57,3 +57,18 @@ erDiagram
 | principal, audit_entry | Principal keyed by issuer and subject. Audit actor may also be a system identity. Audit writes are append-only for application roles. |
 
 Use bounded deletes on an unpartitioned pilot table to keep global event uniqueness simple. Benchmark vacuum, indexes and query plans under retention. Before time partitioning, design a separate dedup ledger or a partition-aware identity scheme. Reject incoming new records older than the replay horizon defined in the API. Repeated submissions with changed payloads are conflicts. [PostgreSQL partitioning constraints](https://www.postgresql.org/docs/current/ddl-partitioning.html)
+
+## Local-profile detection tables
+
+The single-host SQLite file implements a narrower version of the detection entities alongside the spool:
+
+| Table | Contents and constraints |
+| --- | --- |
+| `incident` | Rule family, host, account (group key with case-insensitive account match), status, severity, max risk score, revision, created/updated times. Indexed for the rolling 30-minute grouping query. |
+| `alert` | Unique deterministic fingerprint (`rule_id:v version:generation:record_id`), rule/version/family, host/account/source IP, trigger record identity, incident FK, risk score/level, serialized score components, matched count and window bounds. |
+| `alert_evidence` | `(alert_id, generation, record_id, role, occurred_at)` with role `trigger` or `failure`. It stores event identities without a foreign key to `fact`/`raw_event`, so evidence links survive retention expiry. |
+| `case_entry` | Append-only timeline entry for one incident: time, kind (`alert`, `status`, `note`), actor, optional body, alert link and old/new status values. |
+| `suppression` | Rule ID, optional host/account scope, reason, creator, creation/expiry times and optional revocation time. Kept as history rather than deleted. |
+| `audit` | Existing local audit log extended with `alert_created`, `alert_suppressed`, `suppression_created` and `suppression_revoked` actions. |
+
+Alert creation, evidence links, incident grouping and timeline entries commit in the same transaction as event admission. Optimistic revision checks on incident updates prevent lost notes or status changes in a single-writer SQLite deployment and map to HTTP `409` at the loopback API.

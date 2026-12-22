@@ -5,24 +5,26 @@ Sentinel is a self-hosted security information and event management platform for
 **Status · Phase 1 local profile.** Working today on Linux and Windows builds:
 
 - `crates/protocol` — v1 event model, validation and Windows 4624/4625 XML parser.
-- `crates/agent-core` — WAL SQLite spool, atomic bookmarks, source generations, gap accounting, retention, and filtered keyset queries with evidence detail.
+- `crates/detection` — versioned rule definitions, authentication burst–success matching and explainable risk scoring.
+- `crates/agent-core` — WAL SQLite spool, atomic bookmarks, source generations, gap accounting, retention, filtered keyset queries, alerts, incidents, evidence links, analyst notes/status history and suppressions.
 - `crates/windows-source` — Windows Event Log pull subscription and channel health (native Windows code is compiled in Windows CI).
 - `apps/agent` — local collector loop plus the cross-platform `sentinel-replay` demo/fixture tool.
-- `apps/api` + `apps/web` — loopback HTTP API with bearer-token auth, request IDs and an embedded analyst explorer.
+- `apps/api` + `apps/web` — loopback HTTP API with bearer-token auth, request IDs, detection/incident workflow and an embedded analyst explorer.
 
-Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, the Linux journal collector, detection/incidents and measured performance budgets. See [agent operations](docs/AGENT_OPERATIONS.md) and [loopback API](docs/LOOPBACK_API.md) for what the code does today.
+Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, the Linux journal collector, additional detection families and measured performance budgets. See [agent operations](docs/AGENT_OPERATIONS.md), [loopback API](docs/LOOPBACK_API.md) and [detection rules](docs/DETECTION_RULES.md) for what the code does today.
 
 ## Quick start (synthetic demo)
 
 ```bash
-# Generate 33 synthetic logon events for the last ~10 hours, no Windows needed
+# Generate 33 synthetic logon events for the last ~10 hours, no Windows needed.
+# Includes a failed burst followed by a success that raises one critical incident.
 cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --demo
 
 # Start the loopback API and embedded explorer; open the printed URL
 cargo run -p sentinel-api -- --database sentinel.db
 ```
 
-The explorer URL contains a one-time token in the URL fragment (`#token=...`), which the UI stores in `sessionStorage`. The API refuses non-loopback bind addresses. See [docs/LOOPBACK_API.md](docs/LOOPBACK_API.md) for routes, filters, cursor pagination, error format and security details.
+The explorer URL contains a one-time token in the URL fragment (`#token=...`), which the UI stores in `sessionStorage`. The API refuses non-loopback bind addresses. The explorer shows collector health, gaps, the detected incident with evidence links, and a triage workflow for notes and status changes. See [docs/LOOPBACK_API.md](docs/LOOPBACK_API.md) for routes, filters, cursor pagination, error format and security details, and [docs/DETECTION_RULES.md](docs/DETECTION_RULES.md) for rule semantics and scoring.
 
 ## Verify
 
@@ -39,6 +41,7 @@ python3 tools/check_docs.py
 | [Local profile](docs/LOCAL_PROFILE.md) | Why the first release has one host and no server |
 | [Agent operations](docs/AGENT_OPERATIONS.md) | Current collector CLI, replay tool, identity and channel prerequisites |
 | [Loopback API](docs/LOOPBACK_API.md) | Implemented local HTTP routes, explorer, auth and retention behavior |
+| [Detection rules](docs/DETECTION_RULES.md) | Implemented authentication rule, scoring, incidents, notes, suppressions and limits |
 | [Requirements and MVP acceptance](docs/REQUIREMENTS.md) | What a Windows pilot must demonstrate |
 | [Architecture](docs/ARCHITECTURE.md) and [technology choices](docs/TECH_STACK.md) | Trust boundaries, delivery and operating costs |
 | [Threat model](docs/THREAT_MODEL.md) | Which claims an analyst can trust |

@@ -71,6 +71,8 @@ In Phase 3, insert pending evaluation work in the event transaction. A bounded w
 
 Standalone rules cover authentication bursts, unusual privilege use, role-specific sensitive commands, unexpected parent/child pairs, restricted destination ranges and protected-file writes. Enable each only when its source fields are available. Aggregate related alerts in one open incident by endpoint, principal and rule family within a rolling 30-minute gap. Lock the group during aggregation. A closed incident remains closed and subsequent activity links to it.
 
+The local-profile implementation (Phase 3a) evaluates the first authentication rule synchronously inside the spool admission transaction instead of using a leased worker. It stores deterministic-fingerprint alerts, evidence links that survive retention expiry, incidents grouped across a rolling 30-minute gap, append-only analyst notes/status history with optimistic revisions, and time-boxed suppressions. The fleet worker/lease design above remains the target for a central server; see [DETECTION_RULES.md](DETECTION_RULES.md).
+
 Proposed risk score = base rule impact (10/30/50/70) + independent corroboration (0/15) + asset criticality (0/15), capped at 100. Low 0–29, medium 30–59, high 60–84, critical 85–100. Emit components, evidence and rule version. Anomaly-only findings start at 10. Asset criticality comes from administrators. Incidents inherit maximum active alert risk. Analysts record disposition separately and explain overrides.
 
 ## Analyst interface and optional inference

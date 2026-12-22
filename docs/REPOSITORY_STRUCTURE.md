@@ -1,6 +1,6 @@
 # Repository and engineering standards
 
-Phase 0 contained the design under docs, a contributor guide, documentation checks and the license. Phase 1 introduces the Cargo workspace, the pinned toolchain, `crates/protocol` (event model, validation and Windows parsing), `crates/agent-core` (SQLite spool, bookmarks, gaps, retention and analyst queries), `crates/windows-source` (Event Log pull subscription), `apps/agent` (collector loop and synthetic replay tool), and the local-profile `apps/api` + `apps/web` loopback API and embedded explorer. Introduce each remaining runtime directory with its first working feature.
+Phase 0 contained the design under docs, a contributor guide, documentation checks and the license. Phase 1 introduces the Cargo workspace, the pinned toolchain, `crates/protocol` (event model, validation and Windows parsing), `crates/agent-core` (SQLite spool, bookmarks, gaps, retention, alerts, incidents, workflow and analyst queries), `crates/detection` (pure versioned rules, matching and scoring), `crates/windows-source` (Event Log pull subscription), `apps/agent` (collector loop and synthetic replay tool), and the local-profile `apps/api` + `apps/web` loopback API and embedded explorer. Introduce each remaining runtime directory with its first working feature.
 
 ```text
 apps/
@@ -10,10 +10,10 @@ apps/
   server/                fleet ingest, enrollment, query and worker composition
 crates/
   protocol/              wire types and validation
-  agent-core/            durable spool, source health and analyst queries
+  agent-core/            durable spool, source health, detection persistence and analyst queries
+  detection/             pure rules, correlation and scoring (Phase 3a authentication rule)
   windows-source/        Event Log handles, XML mapping and bookmarks
   linux-source/          journal mapping and cursors (Phase 2)
-  detection/             pure rules, correlation and scoring (Phase 3)
 workers/ml/              Python experiments and optional scorer
 contracts/               versioned JSON Schema, OpenAPI and examples
 migrations/              ordered PostgreSQL migrations
@@ -29,11 +29,13 @@ flowchart TD
   Agent --> Core[Agent core]
   Agent --> Win[Windows source]
   Agent --> Lin[Linux source]
+  Agent --> Detect[Detection crate]
   Core --> Protocol
+  Core --> Detect
   Win --> Protocol
   Lin --> Protocol
   Server --> Protocol
-  Server --> Rules[Pure detection logic]
+  Server --> Detect
   Web --> Contract[Versioned API contract]
   Server --> Contract
   ML --> Features[Versioned feature contract]
