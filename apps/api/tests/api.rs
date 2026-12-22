@@ -416,10 +416,13 @@ async fn detection_api_exposes_rules_incidents_alerts_and_workflow() {
     let (status, _, body) = call(&app, Method::GET, "/api/v1/rules", token, None).await;
     assert_eq!(status, StatusCode::OK);
     let rules = json(&body);
-    assert_eq!(rules["items"].as_array().unwrap().len(), 1);
+    assert_eq!(rules["items"].as_array().unwrap().len(), 2);
     assert_eq!(rules["items"][0]["id"], "auth_failure_burst_then_success");
     assert_eq!(rules["items"][0]["version"], "1.0.0");
     assert_eq!(rules["items"][0]["base_impact"], 70);
+    assert_eq!(rules["items"][1]["id"], "auth_failure_burst");
+    assert_eq!(rules["items"][1]["version"], "1.0.0");
+    assert_eq!(rules["items"][1]["base_impact"], 50);
 
     let (status, _, body) = call(&app, Method::GET, "/api/v1/incidents", token, None).await;
     assert_eq!(status, StatusCode::OK);
