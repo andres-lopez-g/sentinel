@@ -13,20 +13,29 @@ case "$BIN_DIR" in
   *) BIN_DIR="$ROOT_DIR/$BIN_DIR" ;;
 esac
 
+LIVE_JOURNAL=0
 usage() {
   cat <<'EOF'
-usage: scripts/linux-alpha-smoke.sh
+usage: scripts/linux-alpha-smoke.sh [--live-journal]
 
 Runs the Linux alpha smoke suite using binaries from SENTINEL_BIN_DIR
 (default: target/release relative to the repository root).
 
-Uses synthetic data and a fake journalctl. It is deterministic and does not
-need systemd, root or journal read access.
+Default mode uses synthetic data and a fake journalctl. It is deterministic
+and does not need systemd, root or journal read access.
+
+--live-journal  after the deterministic checks, also inject unique OpenSSH
+                authentication messages with logger -t sshd, run the real
+                continuous sentinel-agent against journalctl, and verify the
+                facts and incident through sentinel-api. Prints SKIP and exits
+                successfully when journalctl/logger are unavailable or cannot
+                write SYSLOG_IDENTIFIER=sshd.
 EOF
 }
 
 for argument in "$@"; do
   case "$argument" in
+    --live-journal) LIVE_JOURNAL=1 ;;
     --help | -h)
       usage
       exit 0
@@ -77,7 +86,7 @@ if ((${#missing[@]} > 0)); then
   echo "ERROR: missing release binaries in $BIN_DIR: ${missing[*]}" >&2
   echo "Build them and point SENTINEL_BIN_DIR at the target release directory:" >&2
   echo "  CARGO_TARGET_DIR=/path/to/target cargo build --release -p sentinel-agent --bins -p sentinel-api" >&2
-  echo "  SENTINEL_BIN_DIR=/path/to/target/release $0" >&2
+  echo "  SENTINEL_BIN_DIR=/path/to/target/release $0$([ "$LIVE_JOURNAL" -eq 1 ] && echo " --live-journal")" >&2
   exit 1
 fi
 
@@ -85,6 +94,7 @@ TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sentinel-alpha-smoke.XXXXXX")"
 API_PID=""
 API_TOKEN=""
 API_BASE=""
+LIVE_AGENT_PID=""
 
 cleanup() {
   local status=$?
@@ -92,6 +102,10 @@ cleanup() {
   if [[ -n "$API_PID" ]]; then
     kill -TERM "$API_PID" 2>/dev/null || true
     wait "$API_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$LIVE_AGENT_PID" ]]; then
+    kill -TERM "$LIVE_AGENT_PID" 2>/dev/null || true
+    wait "$LIVE_AGENT_PID" 2>/dev/null || true
   fi
   if [[ -n "${TMP_DIR:-}" && -d "$TMP_DIR" ]]; then
     rm -rf -- "$TMP_DIR"
@@ -543,5 +557,269 @@ health_queries = [line for line in log if "--until=" in line]
 assert health_queries, log
 assert all("--identifier=" not in line for line in health_queries), health_queries
 PY
+
+# ---------------------------------------------------------------------------
+# 4. Optional real journald end-to-end check
+# ---------------------------------------------------------------------------
+live_journal_test() {
+  step "Live journal end-to-end verification (--live-journal)"
+
+  if ! command -v journalctl >/dev/null 2>&1 || ! command -v logger >/dev/null 2>&1; then
+    echo "[skip] live journal: journalctl and logger are required" >&2
+    return 0
+  fi
+  if ! journalctl --no-pager -o json -n 1 >/dev/null 2>&1; then
+    echo "[skip] live journal: current user cannot read the systemd journal" >&2
+    return 0
+  fi
+
+  local probe_id="sentinel-alpha-smoke-probe-$(date +%s)-$$"
+  if ! logger -t sshd -p auth.info "$probe_id" 2>/dev/null; then
+    echo "[skip] live journal: logger -t sshd could not write to the journal" >&2
+    return 0
+  fi
+
+  local attempt probe_found=0 probe_json
+  for ((attempt = 0; attempt < 30; attempt++)); do
+    if probe_json="$(journalctl --no-pager -o json -n 200 --identifier=sshd 2>/dev/null)" &&
+      python3 -c '
+import json
+import sys
+
+marker = sys.argv[1]
+found = False
+for line in sys.stdin:
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        continue
+    if entry.get("SYSLOG_IDENTIFIER") == "sshd" and marker in str(entry.get("MESSAGE", "")):
+        found = True
+        break
+sys.exit(0 if found else 1)
+' "$probe_id" <<<"$probe_json"; then
+      probe_found=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [[ "$probe_found" -ne 1 ]]; then
+    echo "[skip] live journal: logger -t sshd did not produce SYSLOG_IDENTIFIER=sshd in the journal" >&2
+    return 0
+  fi
+  ok "logger -t sshd emits SYSLOG_IDENTIFIER=sshd in the journal"
+
+  local live_user="alpha-smoke-$(date +%s)-$$"
+  local expected_host
+  expected_host="$(hostname)"
+  local live_db="$TMP_DIR/live.db"
+  local live_stdout="$TMP_DIR/live-agent.stdout"
+  local live_stderr="$TMP_DIR/live-agent.stderr"
+
+  "$BIN_DIR/sentinel-agent" \
+    --database "$live_db" \
+    --generation live-smoke \
+    --timeout-ms 200 \
+    --min-coverage-hours 0 \
+    --max-silence-hours 0 \
+    >"$live_stdout" 2>"$live_stderr" &
+  LIVE_AGENT_PID=$!
+
+  local db_wait
+  for ((db_wait = 0; db_wait < 50; db_wait++)); do
+    if [[ -f "$live_db" ]] && kill -0 "$LIVE_AGENT_PID" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+  if ! kill -0 "$LIVE_AGENT_PID" 2>/dev/null; then
+    echo "--- live agent stderr ---" >&2
+    cat "$live_stderr" >&2
+    fail "continuous sentinel-agent exited before journal injection"
+  fi
+  # Give the collector time to open the source and record its initial tail
+  # cursor before the first injected message arrives.
+  sleep 1
+  ok "continuous sentinel-agent started before journal injection"
+
+  local seq
+  for seq in 1 2 3 4 5; do
+    logger -t sshd -p auth.info \
+      "Failed password for $live_user from 203.0.113.45 port $((45100 + seq)) ssh2" ||
+      fail "logger failed while injecting failure $seq"
+    sleep 0.15
+  done
+  logger -t sshd -p auth.info \
+    "Accepted password for $live_user from 203.0.113.45 port 45106 ssh2" ||
+    fail "logger failed while injecting the accepted login"
+  ok "injected 5 failed and 1 accepted SSH journal entries for $live_user"
+
+  local live_port
+  live_port="$(pick_port)" || fail "could not pick a free loopback port for live API"
+  start_api "$live_db" "$TMP_DIR/live.token" "$live_port" "$TMP_DIR/live-api.log" ||
+    fail "sentinel-api failed to start against the live database"
+  ok "live API ready at http://127.0.0.1:$live_port"
+
+  local events_path="/api/v1/events?account=${live_user}&code=1001,1002"
+  local deadline=$((SECONDS + 20))
+  local ready=0 events_status incidents_status
+  while ((SECONDS < deadline)); do
+    events_status="$(http_get "$events_path" "$TMP_DIR/live-events.json" \
+      "$TMP_DIR/live-events.headers" 2>/dev/null)" || events_status=""
+    incidents_status="$(http_get /api/v1/incidents "$TMP_DIR/live-incidents.json" \
+      "$TMP_DIR/live-incidents.headers" 2>/dev/null)" || incidents_status=""
+    if [[ "$events_status" == "200" && "$incidents_status" == "200" ]]; then
+      if python3 - "$TMP_DIR/live-events.json" "$TMP_DIR/live-incidents.json" \
+        "$live_user" "$expected_host" 2>/dev/null <<'PY'; then
+import json
+import sys
+
+events = json.load(open(sys.argv[1], encoding="utf-8"))["items"]
+incidents = json.load(open(sys.argv[2], encoding="utf-8"))["items"]
+user = sys.argv[3].lower()
+host = sys.argv[4]
+failures = [
+    item
+    for item in events
+    if item["code"] == "1002" and str(item.get("account") or "").lower() == user
+]
+successes = [
+    item
+    for item in events
+    if item["code"] == "1001" and str(item.get("account") or "").lower() == user
+]
+assert len(failures) >= 5, failures
+assert len(successes) >= 1, successes
+assert all(item["host"] == host for item in events), events
+matching = [
+    item
+    for item in incidents
+    if item.get("host") == host and str(item.get("account") or "").lower() == user
+]
+assert len(matching) == 1, matching
+incident = matching[0]
+assert incident["severity"] == "critical", incident
+assert incident["alert_count"] == 1, incident
+PY
+        ready=1
+        break
+      fi
+    fi
+    sleep 0.25
+  done
+  if [[ "$ready" -ne 1 ]]; then
+    echo "--- live agent stderr ---" >&2
+    tail -n 20 "$live_stderr" >&2 || true
+    echo "--- live API log ---" >&2
+    tail -n 20 "$TMP_DIR/live-api.log" >&2 || true
+    fail "live journal facts/incident did not appear through the API within 20 seconds"
+  fi
+
+  kill -TERM "$LIVE_AGENT_PID" 2>/dev/null || true
+  wait "$LIVE_AGENT_PID" 2>/dev/null || true
+  LIVE_AGENT_PID=""
+  ok "live sentinel-agent stopped with SIGTERM"
+
+  fetch_http "live GET /api/v1/health" /api/v1/health \
+    "$TMP_DIR/live-health.json" "$TMP_DIR/live-health.headers"
+  check_python "live health reports linux.journal facts and no gaps" "$TMP_DIR/live-health.json" <<'PY'
+import json
+import sys
+
+health = json.load(open(sys.argv[1], encoding="utf-8"))
+assert health["source"] == "linux.journal", health
+assert health["generation"] == "live-smoke", health
+assert health["fact_count"] >= 6, health
+assert health["open_gaps"] == 0, health
+assert health["degraded_reason"] is None, health
+PY
+
+  fetch_http "live GET /api/v1/events filtered by injected user" "$events_path" \
+    "$TMP_DIR/live-events.json" "$TMP_DIR/live-events.headers"
+  fetch_http "live GET /api/v1/incidents" /api/v1/incidents \
+    "$TMP_DIR/live-incidents.json" "$TMP_DIR/live-incidents.headers"
+
+  local live_incident_id live_facts live_failures live_successes
+  live_incident_id="$(python3 - "$TMP_DIR/live-incidents.json" "$live_user" \
+    "$expected_host" <<'PY'
+import json
+import sys
+
+incidents = json.load(open(sys.argv[1], encoding="utf-8"))["items"]
+user = sys.argv[2].lower()
+host = sys.argv[3]
+matching = [
+    item
+    for item in incidents
+    if item.get("host") == host and str(item.get("account") or "").lower() == user
+]
+assert len(matching) == 1, matching
+assert matching[0]["severity"] == "critical", matching[0]
+assert matching[0]["alert_count"] == 1, matching[0]
+print(matching[0]["id"])
+PY
+)"
+  fetch_http "live GET /api/v1/incidents/$live_incident_id" \
+    "/api/v1/incidents/$live_incident_id" \
+    "$TMP_DIR/live-incident-detail.json" "$TMP_DIR/live-incident-detail.headers"
+  check_python "live API shows unique-user facts on real host and one incident" \
+    "$TMP_DIR/live-events.json" "$TMP_DIR/live-incident-detail.json" \
+    "$live_user" "$expected_host" <<'PY'
+import json
+import sys
+
+events = json.load(open(sys.argv[1], encoding="utf-8"))["items"]
+detail = json.load(open(sys.argv[2], encoding="utf-8"))
+user = sys.argv[3].lower()
+host = sys.argv[4]
+failures = [
+    item
+    for item in events
+    if item["code"] == "1002" and str(item.get("account") or "").lower() == user
+]
+successes = [
+    item
+    for item in events
+    if item["code"] == "1001" and str(item.get("account") or "").lower() == user
+]
+assert len(failures) >= 5, failures
+assert len(successes) >= 1, successes
+assert all(item["host"] == host for item in events), events
+assert all(str(item.get("account") or "").lower() == user for item in events), events
+assert detail["incident"]["host"] == host, detail["incident"]
+assert str(detail["incident"].get("account") or "").lower() == user, detail["incident"]
+assert detail["incident"]["severity"] == "critical", detail["incident"]
+alerts = detail["alerts"]
+assert len(alerts) == 1, alerts
+evidence = alerts[0]["evidence"]
+assert len(evidence) == 6, evidence
+roles = [item["role"] for item in evidence]
+assert roles.count("trigger") == 1, roles
+assert roles.count("failure") == 5, roles
+PY
+
+  read -r live_facts live_failures live_successes < <(python3 - \
+    "$TMP_DIR/live-events.json" "$live_user" <<'PY'
+import json
+import sys
+
+items = json.load(open(sys.argv[1], encoding="utf-8"))["items"]
+user = sys.argv[2].lower()
+print(
+    len(items),
+    sum(1 for item in items if item["code"] == "1002" and str(item.get("account") or "").lower() == user),
+    sum(1 for item in items if item["code"] == "1001" and str(item.get("account") or "").lower() == user),
+)
+PY
+)
+  ok "live journal: user=$live_user host=$expected_host facts=$live_facts failures=$live_failures successes=$live_successes incidents=1"
+  echo "[note] injected journal entries are left in journald; the unique account name prevents collisions on later runs"
+
+  stop_api
+}
+
+if [[ "$LIVE_JOURNAL" -eq 1 ]]; then
+  live_journal_test
+fi
 
 echo "SMOKE OK"
