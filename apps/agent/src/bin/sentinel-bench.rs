@@ -79,9 +79,9 @@ struct Options {
     json: bool,
 }
 
-fn usage() {
-    eprintln!(
-        "usage: sentinel-bench [--database FILE] [--events N] [--query-iterations N] [--json]\n\
+fn usage() -> String {
+    format!(
+        "usage: sentinel-bench [--database FILE] [--events N] [--query-iterations N] [--json] [--help] [--version]\n\
          \n\
          --database defaults to {DEFAULT_DATABASE} and must not already exist; the tool fails\n\
          instead of mixing benchmark data into an existing spool.\n\
@@ -90,10 +90,19 @@ fn usage() {
          --query-iterations defaults to {DEFAULT_QUERY_ITERATIONS} (1..={MAX_QUERY_ITERATIONS})\n\
          and controls how many filtered explorer queries are timed for p50/p95 latency.\n\
          --json prints one compact JSON summary line and nothing else on stdout.\n\
+         -h, --help prints this help to stdout and exits.\n\
+         -V, --version prints the version to stdout and exits.\n\
          \n\
          Admission and query timings are local measurements only; they do not validate\n\
          Windows Event Log collection, fleet ingestion or server budgets."
-    );
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Parsed {
+    Run(Options),
+    Help,
+    Version,
 }
 
 fn parse_positive(value: &str, flag: &str, max: usize) -> Result<usize, String> {
@@ -106,7 +115,7 @@ fn parse_positive(value: &str, flag: &str, max: usize) -> Result<usize, String> 
     Ok(parsed)
 }
 
-fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
+fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> {
     let mut database = PathBuf::from(DEFAULT_DATABASE);
     let mut events = DEFAULT_EVENTS;
     let mut query_iterations = DEFAULT_QUERY_ITERATIONS;
@@ -131,16 +140,17 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String
                     parse_positive(&value, "--query-iterations", MAX_QUERY_ITERATIONS)?;
             }
             "--json" => json = true,
-            "--help" | "-h" => return Err("help".to_string()),
+            "--help" | "-h" => return Ok(Parsed::Help),
+            "--version" | "-V" => return Ok(Parsed::Version),
             other => return Err(format!("unknown option {other}")),
         }
     }
-    Ok(Options {
+    Ok(Parsed::Run(Options {
         database,
         events,
         query_iterations,
         json,
-    })
+    }))
 }
 
 /// SplitMix64: tiny fixed-seed PRNG so synthetic input is reproducible across
@@ -617,15 +627,19 @@ fn run_benchmark(options: &Options) -> Result<Summary, String> {
 
 fn main() -> ExitCode {
     let options = match parse_args(env::args().skip(1)) {
-        Ok(options) => options,
-        Err(message) => {
-            if message != "help" {
-                eprintln!("sentinel-bench: {message}");
-                usage();
-                return ExitCode::FAILURE;
-            }
-            usage();
+        Ok(Parsed::Run(options)) => options,
+        Ok(Parsed::Help) => {
+            print!("{}", usage());
             return ExitCode::SUCCESS;
+        }
+        Ok(Parsed::Version) => {
+            println!("sentinel-bench {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Err(message) => {
+            eprintln!("sentinel-bench: {message}");
+            eprint!("{}", usage());
+            return ExitCode::FAILURE;
         }
     };
 
@@ -653,9 +667,16 @@ mod tests {
         values.iter().map(|value| value.to_string()).collect()
     }
 
+    fn run_options(values: &[&str]) -> Result<Options, String> {
+        match parse_args(args(values))? {
+            Parsed::Run(options) => Ok(options),
+            other => Err(format!("expected run options, got {other:?}")),
+        }
+    }
+
     #[test]
     fn defaults_are_local_and_bounded() {
-        let options = parse_args(args(&[])).unwrap();
+        let options = run_options(&[]).unwrap();
         assert_eq!(options.database, PathBuf::from("sentinel-bench.db"));
         assert_eq!(options.events, 10_000);
         assert_eq!(options.query_iterations, 200);
@@ -664,7 +685,7 @@ mod tests {
 
     #[test]
     fn parses_custom_options() {
-        let options = parse_args(args(&[
+        let options = run_options(&[
             "--database",
             "custom.db",
             "--events",
@@ -672,7 +693,7 @@ mod tests {
             "--query-iterations",
             "5",
             "--json",
-        ]))
+        ])
         .unwrap();
         assert_eq!(options.database, PathBuf::from("custom.db"));
         assert_eq!(options.events, 100);
@@ -682,29 +703,31 @@ mod tests {
 
     #[test]
     fn rejects_invalid_options() {
-        assert_eq!(parse_args(args(&["--help"])).unwrap_err(), "help");
-        assert_eq!(parse_args(args(&["-h"])).unwrap_err(), "help");
-        assert!(parse_args(args(&["--database"]))
+        assert_eq!(parse_args(args(&["--help"])).unwrap(), Parsed::Help);
+        assert_eq!(parse_args(args(&["-h"])).unwrap(), Parsed::Help);
+        assert_eq!(parse_args(args(&["--version"])).unwrap(), Parsed::Version);
+        assert_eq!(parse_args(args(&["-V"])).unwrap(), Parsed::Version);
+        assert!(run_options(&["--database"])
             .unwrap_err()
             .contains("--database"));
-        assert!(parse_args(args(&["--events"]))
-            .unwrap_err()
-            .contains("--events"));
-        assert!(parse_args(args(&["--events", "0"]))
+        assert!(run_options(&["--events"]).unwrap_err().contains("--events"));
+        assert!(run_options(&["--events", "0"])
             .unwrap_err()
             .contains("between 1"));
-        assert!(parse_args(args(&["--events", "abc"]))
+        assert!(run_options(&["--events", "abc"])
             .unwrap_err()
             .contains("positive integer"));
-        assert!(parse_args(args(&["--events", "200001"]))
+        assert!(run_options(&["--events", "200001"])
             .unwrap_err()
             .contains("between 1"));
-        assert!(parse_args(args(&["--query-iterations", "0"]))
+        assert!(run_options(&["--query-iterations", "0"])
             .unwrap_err()
             .contains("--query-iterations"));
-        assert!(parse_args(args(&["--json", "--bogus"]))
+        assert!(run_options(&["--json", "--bogus"])
             .unwrap_err()
             .contains("unknown option"));
+        assert!(usage().contains("--version"));
+        assert!(usage().contains("--help"));
     }
 
     #[test]

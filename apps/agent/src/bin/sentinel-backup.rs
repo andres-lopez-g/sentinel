@@ -9,27 +9,33 @@ use std::process::ExitCode;
 
 use sentinel_agent_core::Store;
 
+const USAGE: &str = "\
+usage: sentinel-backup [--database FILE] --output FILE [--help] [--version]
+
+--database defaults to sentinel.db and must already exist; the tool does not
+create a new database. --output is required, must not already exist and its
+parent directories are created when missing.
+-h, --help     print this help to stdout and exit
+-V, --version  print version to stdout and exit
+
+Writes a consistent online snapshot using SQLite's backup API, safe while
+the collector or API has the database open in WAL mode. The API token file
+(<database>.token) is not copied.";
+
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
     database: PathBuf,
     output: PathBuf,
 }
 
-fn usage() {
-    eprintln!(
-        "usage: sentinel-backup [--database FILE] --output FILE\n\
-         \n\
-         --database defaults to sentinel.db and must already exist; the tool does not\n\
-         create a new database. --output is required, must not already exist and its\n\
-         parent directories are created when missing.\n\
-         \n\
-         Writes a consistent online snapshot using SQLite's backup API, safe while\n\
-         the collector or API has the database open in WAL mode. The API token file\n\
-         (<database>.token) is not copied."
-    );
+#[derive(Debug, PartialEq, Eq)]
+enum Parsed {
+    Run(Options),
+    Help,
+    Version,
 }
 
-fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
+fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String> {
     let mut database = PathBuf::from("sentinel.db");
     let mut output: Option<PathBuf> = None;
     let mut args = args.into_iter();
@@ -41,12 +47,13 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String
             "--output" => {
                 output = Some(PathBuf::from(args.next().ok_or("--output needs a value")?));
             }
-            "--help" | "-h" => return Err("help".to_string()),
+            "--help" | "-h" => return Ok(Parsed::Help),
+            "--version" | "-V" => return Ok(Parsed::Version),
             other => return Err(format!("unknown option {other}")),
         }
     }
     let output = output.ok_or("--output is required")?;
-    Ok(Options { database, output })
+    Ok(Parsed::Run(Options { database, output }))
 }
 
 fn check_database(path: &Path) -> Result<(), String> {
@@ -61,19 +68,19 @@ fn check_database(path: &Path) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let options = match parse_args(env::args().skip(1)) {
-        Ok(options) => options,
+        Ok(Parsed::Run(options)) => options,
+        Ok(Parsed::Help) => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Parsed::Version) => {
+            println!("sentinel-backup {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         Err(message) => {
-            if message != "help" {
-                eprintln!("sentinel-backup: {message}");
-                usage();
-            } else {
-                usage();
-            }
-            return if message == "help" {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            };
+            eprintln!("sentinel-backup: {message}");
+            eprint!("{USAGE}");
+            return ExitCode::FAILURE;
         }
     };
 
@@ -134,32 +141,46 @@ mod tests {
         values.iter().map(|value| value.to_string()).collect()
     }
 
+    fn run_options(values: &[&str]) -> Result<Options, String> {
+        match parse_args(args(values))? {
+            Parsed::Run(options) => Ok(options),
+            other => Err(format!("expected run options, got {other:?}")),
+        }
+    }
+
     #[test]
     fn database_defaults_to_sentinel_db() {
-        let options = parse_args(args(&["--output", "copy.db"])).unwrap();
+        let options = run_options(&["--output", "copy.db"]).unwrap();
         assert_eq!(options.database, PathBuf::from("sentinel.db"));
         assert_eq!(options.output, PathBuf::from("copy.db"));
     }
 
     #[test]
     fn parses_explicit_database_and_output() {
-        let options = parse_args(args(&["--database", "local.db", "--output", "out.db"])).unwrap();
+        let options = run_options(&["--database", "local.db", "--output", "out.db"]).unwrap();
         assert_eq!(options.database, PathBuf::from("local.db"));
         assert_eq!(options.output, PathBuf::from("out.db"));
     }
 
     #[test]
     fn rejects_missing_output_and_bad_options() {
-        assert!(parse_args(args(&[])).unwrap_err().contains("--output"));
-        assert!(parse_args(args(&["--database"]))
+        assert!(run_options(&[]).unwrap_err().contains("--output"));
+        assert!(run_options(&["--database"])
             .unwrap_err()
             .contains("--database"));
-        assert!(parse_args(args(&["--output"]))
-            .unwrap_err()
-            .contains("--output"));
-        assert!(parse_args(args(&["--bogus"]))
+        assert!(run_options(&["--output"]).unwrap_err().contains("--output"));
+        assert!(run_options(&["--bogus"])
             .unwrap_err()
             .contains("unknown option"));
-        assert_eq!(parse_args(args(&["--help"])).unwrap_err(), "help");
+    }
+
+    #[test]
+    fn parses_help_and_version() {
+        assert_eq!(parse_args(args(&["--help"])).unwrap(), Parsed::Help);
+        assert_eq!(parse_args(args(&["-h"])).unwrap(), Parsed::Help);
+        assert_eq!(parse_args(args(&["--version"])).unwrap(), Parsed::Version);
+        assert_eq!(parse_args(args(&["-V"])).unwrap(), Parsed::Version);
+        assert!(USAGE.contains("--version"));
+        assert!(USAGE.contains("--help"));
     }
 }
