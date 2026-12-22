@@ -139,10 +139,7 @@ mod tests {
         let at = now();
         let health = assess_journal_health(None, false, at, &thresholds(24, 24));
         assert!(health.degraded);
-        assert_eq!(
-            health.reasons,
-            vec![JOURNAL_SILENCE, JOURNAL_COVERAGE_LOW]
-        );
+        assert_eq!(health.reasons, vec![JOURNAL_SILENCE, JOURNAL_COVERAGE_LOW]);
     }
 
     #[test]

@@ -663,7 +663,10 @@ fn health_checks_respect_interval_in_continuous_mode() {
         newest_queries, 1,
         "silence health query must run once per interval: {log}"
     );
-    assert!(polls >= 2, "expected repeated polls during the interval: {log}");
+    assert!(
+        polls >= 2,
+        "expected repeated polls during the interval: {log}"
+    );
 }
 
 #[test]

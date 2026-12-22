@@ -109,9 +109,7 @@ mod linux_runner {
                         }
                         "--max-silence-hours" => {
                             options.max_silence_hours = value.parse::<u32>().map_err(|_| {
-                                AgentError::Configuration(
-                                    "invalid --max-silence-hours".to_string(),
-                                )
+                                AgentError::Configuration("invalid --max-silence-hours".to_string())
                             })?;
                         }
                         "--health-interval-seconds" => {
@@ -630,7 +628,9 @@ mod linux_runner {
             assert_eq!(store.gaps(false).unwrap().len(), 2);
 
             // Changing reasons resolves the reason that disappeared.
-            tracker.observe(&mut store, &[JOURNAL_COVERAGE_LOW]).unwrap();
+            tracker
+                .observe(&mut store, &[JOURNAL_COVERAGE_LOW])
+                .unwrap();
             let open = store.gaps(true).unwrap();
             assert_eq!(open.len(), 1);
             assert_eq!(open[0].reason, JOURNAL_COVERAGE_LOW);

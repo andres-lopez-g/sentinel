@@ -228,7 +228,9 @@ fn resolving_one_gap_keeps_another_open_reason_as_degraded() {
         Some("journal_coverage_low")
     );
 
-    store.resolve_gap(second, at + Duration::seconds(1)).unwrap();
+    store
+        .resolve_gap(second, at + Duration::seconds(1))
+        .unwrap();
     assert_eq!(
         store.health().unwrap().degraded_reason.as_deref(),
         Some("journal_silence")

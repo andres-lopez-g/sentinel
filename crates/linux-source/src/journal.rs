@@ -145,12 +145,7 @@ impl JournalSource {
         } else {
             false
         };
-        Ok(assess_journal_health(
-            newest,
-            has_history,
-            now,
-            thresholds,
-        ))
+        Ok(assess_journal_health(newest, has_history, now, thresholds))
     }
 
     fn base_args(&self) -> Vec<String> {
@@ -171,10 +166,7 @@ impl JournalSource {
         let args = self.global_args(&["--lines=1".to_string()]);
         let output = self.run(&args)?;
         let entries = parse_entries(&output)?;
-        entries
-            .last()
-            .map(entry_timestamp)
-            .transpose()
+        entries.last().map(entry_timestamp).transpose()
     }
 
     fn has_entry_before(&self, cutoff: DateTime<Utc>) -> Result<bool, SourceError> {
@@ -219,14 +211,11 @@ impl JournalSource {
 }
 
 fn entry_timestamp(entry: &JournalEntry) -> Result<DateTime<Utc>, SourceError> {
-    let micros = entry
-        .realtime_timestamp
-        .parse::<i64>()
-        .map_err(|_| {
-            SourceError::Parse(LinuxParseError::InvalidTimestamp(
-                entry.realtime_timestamp.clone(),
-            ))
-        })?;
+    let micros = entry.realtime_timestamp.parse::<i64>().map_err(|_| {
+        SourceError::Parse(LinuxParseError::InvalidTimestamp(
+            entry.realtime_timestamp.clone(),
+        ))
+    })?;
     DateTime::<Utc>::from_timestamp_micros(micros).ok_or_else(|| {
         SourceError::Parse(LinuxParseError::InvalidTimestamp(
             entry.realtime_timestamp.clone(),
