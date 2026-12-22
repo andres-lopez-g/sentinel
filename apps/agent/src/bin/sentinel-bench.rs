@@ -18,8 +18,8 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use sentinel_agent_core::{Admission, EventCursor, EventQuery, Store};
 use sentinel_protocol::model::HostOs;
 use sentinel_protocol::{
-    EventCategory, EventFields, EventKind, HostFields, LogonType, NormalizedEvent, OsType,
-    Outcome, SentinelFields, SourceFields, UserFields, PARSER_VERSION, SCHEMA_VERSION,
+    EventCategory, EventFields, EventKind, HostFields, LogonType, NormalizedEvent, OsType, Outcome,
+    SentinelFields, SourceFields, UserFields, PARSER_VERSION, SCHEMA_VERSION,
 };
 use serde_json::json;
 
@@ -256,7 +256,7 @@ impl SyntheticGenerator {
         } else {
             format!("{}", 1000 + account_index)
         };
-        let identifier = if index % 4 == 0 {
+        let identifier = if index.is_multiple_of(4) {
             "sshd-session"
         } else {
             "sshd"
