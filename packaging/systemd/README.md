@@ -7,36 +7,92 @@ This directory contains hardened systemd units for the Linux local profile:
 
 Both services share the SQLite database `/var/lib/sentinel/sentinel.db` in WAL mode. The collector writes facts, raw events, bookmarks and incidents; the API reads them and appends analyst workflow changes (notes, status transitions, suppressions).
 
-## Build and install
-
-Run these steps as root (or prefix with `sudo`):
+## Linux alpha quickstart
 
 ```bash
-# 1. Build release binaries (from the repository root)
-cargo build --release -p sentinel-agent -p sentinel-api
+# 1. Build the five release binaries
+cargo build --release --locked -p sentinel-agent --bins
+cargo build --release --locked -p sentinel-api
 
-# 2. Install binaries
+# 2. Install binaries/units and enable + start both services as root
+sudo ./packaging/systemd/install.sh --enable
+
+# 3. Open the explorer URL printed once in the API journal (token is in the
+#    URL fragment); use SSH port forwarding if the host is remote
+journalctl -u sentinel-api -n 20 --no-pager
+
+# 4. Check loopback health and the reported alpha version
+TOKEN=$(sudo cat /var/lib/sentinel/sentinel.db.token)
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/v1/health
+
+# 5. Take a consistent online backup while collection/API stay running
+sudo install -d -m 0700 -o sentinel -g sentinel /var/backups/sentinel
+sudo -u sentinel sentinel-backup --database /var/lib/sentinel/sentinel.db \
+  --output "/var/backups/sentinel/sentinel-$(date +%F).db"
+```
+
+## Build and install
+
+Build the release binaries (from the repository root), or extract the release
+tarball which already contains `bin/` and `packaging/systemd/`:
+
+```bash
+cargo build --release --locked -p sentinel-agent --bins
+cargo build --release --locked -p sentinel-api
+```
+
+Install as root with the installer:
+
+```bash
+# From a repo checkout (finds $CARGO_TARGET_DIR/release or target/release)
+# or from an extracted tarball (finds its bin/ directory):
+sudo ./packaging/systemd/install.sh --enable
+```
+
+What `packaging/systemd/install.sh` does:
+
+- Copies the five Linux binaries (`sentinel-agent`, `sentinel-api`,
+  `sentinel-replay`, `sentinel-backup`, `sentinel-bench`) with mode `0755` into
+  `${PREFIX}/bin` (default `/usr/local/bin`, or `--bin-dir DIR`).
+- Creates the `sentinel` system group/user if missing (system account, home
+  `/var/lib/sentinel`, nologin shell) and adds it to `systemd-journal` when that
+  group exists. It never creates `/var/lib/sentinel` itself; systemd's
+  `StateDirectory=sentinel` does that on first service start.
+- Installs `sentinel-agent.service` and `sentinel-api.service` with mode `0644`
+  into `/etc/systemd/system` (or `--unit-dir DIR`). For a custom
+  `--bin-dir`/`--prefix`, the unit `ExecStart` paths are rewritten to match.
+- Runs `systemctl daemon-reload` only when systemd is actually running. If
+  `systemctl` is absent or systemd is not booted (containers), it installs the
+  files, prints a warning and still exits successfully; `--no-systemd` skips
+  units entirely.
+- **Does not enable or start services by default.** Pass `--enable` to reload,
+  enable both units and start them now, or `--start` to start them without
+  enabling. `--no-systemd` and `--skip-user` are useful for containers and
+  staging tests; `--help` prints all options.
+- Never opens, creates, modifies or removes `/var/lib/sentinel`, `sentinel.db`
+  or the API token file.
+
+Staging test without root, systemd or service-account changes:
+
+```bash
+./packaging/systemd/install.sh \
+  --prefix "$PWD/stage/prefix" --unit-dir "$PWD/stage/systemd" --skip-user
+```
+
+Manual equivalent (use if you prefer not to run the script):
+
+```bash
 install -d /usr/local/bin
-install -m 0755 target/release/sentinel-agent  /usr/local/bin/sentinel-agent
-install -m 0755 target/release/sentinel-api    /usr/local/bin/sentinel-api
-install -m 0755 target/release/sentinel-backup /usr/local/bin/sentinel-backup
-
-# 3. Create the dedicated, non-login service account
+for binary in sentinel-agent sentinel-api sentinel-replay sentinel-backup sentinel-bench; do
+  install -m 0755 "target/release/$binary" "/usr/local/bin/$binary"
+done
 useradd --system --no-create-home --home-dir /var/lib/sentinel \
   --shell /usr/sbin/nologin --user-group sentinel
-
-# 4. Optional but useful for manual diagnostics: make the service account a
-#    systemd-journal member (the unit also grants this via SupplementaryGroups=)
 usermod -aG systemd-journal sentinel
-
-# 5. Install the unit files
 install -m 0644 packaging/systemd/sentinel-agent.service /etc/systemd/system/
 install -m 0644 packaging/systemd/sentinel-api.service   /etc/systemd/system/
-
-# 6. Reload and enable
 systemctl daemon-reload
-systemctl enable --now sentinel-agent.service
-systemctl enable --now sentinel-api.service
+systemctl enable --now sentinel-agent.service sentinel-api.service
 ```
 
 `StateDirectory=sentinel` makes systemd create `/var/lib/sentinel` owned by `sentinel:sentinel` with mode `0700` on first start. The database, its `-wal`/`-shm` sidecars and the API token file all live there.
