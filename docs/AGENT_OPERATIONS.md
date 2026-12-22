@@ -28,7 +28,7 @@ One SQLite file in WAL mode holds facts (12 months), compressed raw XML (30 days
 - On first start, collection begins at the current tail and records that coverage boundary.
 - On restart, the persisted bookmark resumes after the last admitted record (Event Log bookmark XML on Windows, journal `__CURSOR` on Linux).
 - If the bookmark is rejected, the agent starts a new source generation at the current tail and records `stale_bookmark` with an **unknown** loss count. Record numbers and journal cursors are never treated as globally unique.
-- Windows channel health is degraded below 64 MB of configured size or below 24 hours of coverage; the reason is recorded as a gap and cleared on recovery. A smaller channel or shorter horizon can destroy unread evidence during downtime. Linux currently records `stale_bookmark` gaps but does not yet assess journald retention/silence health.
+- Windows channel health is degraded below 64 MB of configured size or below 24 hours of coverage; the reason is recorded as a gap and cleared on recovery. A smaller channel or shorter horizon can destroy unread evidence during downtime. On Linux, journal read/parse failures are recorded as a single open gap per reason (`journal_unavailable` or `journal_parse_failed`): the continuous runner logs the error to stderr, retries after `--timeout-ms` instead of exiting, and resolves the gap once a poll succeeds; `--once` records the gap and exits nonzero, and a later successful run resolves it. Linux still records `stale_bookmark` gaps as historical loss and does not yet assess journald retention/silence health.
 
 ## Synthetic replay
 

@@ -116,6 +116,78 @@ mod linux_runner {
         }
     }
 
+    const JOURNAL_UNAVAILABLE: &str = "journal_unavailable";
+    const JOURNAL_PARSE_FAILED: &str = "journal_parse_failed";
+    const STALE_BOOKMARK: &str = "stale_bookmark";
+
+    fn gap_reason(error: &SourceError) -> &'static str {
+        match error {
+            SourceError::Command(_) | SourceError::Io(_) => JOURNAL_UNAVAILABLE,
+            SourceError::Parse(_) => JOURNAL_PARSE_FAILED,
+            SourceError::StaleBookmark(_) => STALE_BOOKMARK,
+        }
+    }
+
+    fn is_journal_failure_reason(reason: &str) -> bool {
+        matches!(reason, JOURNAL_UNAVAILABLE | JOURNAL_PARSE_FAILED)
+    }
+
+    /// Tracks the currently open journal health gap so repeated poll failures
+    /// do not flood the gap table. A stale-bookmark gap is historical loss and
+    /// is deliberately left open; only read/parse failures resolve on success.
+    #[derive(Debug, Default)]
+    struct GapTracker {
+        last_reason: Option<String>,
+        open_gap: Option<i64>,
+    }
+
+    impl GapTracker {
+        fn from_store(store: &Store) -> Result<Self, StoreError> {
+            let open = store.gaps(true)?;
+            let existing = open
+                .into_iter()
+                .find(|gap| is_journal_failure_reason(&gap.reason));
+            Ok(match existing {
+                Some(gap) => Self {
+                    last_reason: Some(gap.reason),
+                    open_gap: Some(gap.id),
+                },
+                None => Self::default(),
+            })
+        }
+
+        fn observe_error(&mut self, store: &mut Store, reason: &str) -> Result<(), StoreError> {
+            if self.last_reason.as_deref() == Some(reason) {
+                return Ok(());
+            }
+            if let Some(id) = self.open_gap.take() {
+                store.resolve_gap(id, Utc::now())?;
+            }
+            for gap in store.gaps(true)? {
+                if is_journal_failure_reason(&gap.reason) {
+                    store.resolve_gap(gap.id, Utc::now())?;
+                }
+            }
+            let last_good = store.source_state()?.and_then(|value| value.last_record_id);
+            self.open_gap = Some(store.record_gap(reason, last_good, None, Utc::now())?);
+            self.last_reason = Some(reason.to_string());
+            Ok(())
+        }
+
+        fn observe_success(&mut self, store: &mut Store) -> Result<(), StoreError> {
+            if let Some(id) = self.open_gap.take() {
+                store.resolve_gap(id, Utc::now())?;
+            }
+            for gap in store.gaps(true)? {
+                if is_journal_failure_reason(&gap.reason) {
+                    store.resolve_gap(gap.id, Utc::now())?;
+                }
+            }
+            self.last_reason = None;
+            Ok(())
+        }
+    }
+
     pub fn main() -> ExitCode {
         match run() {
             Ok(()) => ExitCode::SUCCESS,
@@ -136,10 +208,11 @@ mod linux_runner {
             .unwrap_or_else(|| options.generation.clone());
         let bookmark = store.bookmark()?;
         let last_record_id = store.source_state()?.and_then(|value| value.last_record_id);
+        store.ensure_source_state("linux.journal", &generation, Utc::now())?;
 
         let command = options.journalctl.as_deref();
         let (generation, source) = match open_source(command, bookmark.as_deref()) {
-            Ok(source) => (generation, source),
+            Ok(source) => (generation, Some(source)),
             Err(error) if bookmark.is_some() => {
                 // Like the Windows collector: a cursor the journal no longer
                 // accepts starts a new generation with an unknown-size gap.
@@ -147,23 +220,73 @@ mod linux_runner {
                 eprintln!("journal cursor is unusable, starting a new generation: {error}");
                 let next = format!("{}-{}", generation, Utc::now().timestamp_millis());
                 store.begin_generation(&next, Utc::now())?;
-                store.record_gap("stale_bookmark", last_record_id, None, Utc::now())?;
-                let source = open_source(command, None)?;
+                store.record_gap(STALE_BOOKMARK, last_record_id, None, Utc::now())?;
+                let source = match open_source(command, None) {
+                    Ok(source) => Some(source),
+                    Err(error) => {
+                        eprintln!("cannot open journal: {error}");
+                        None
+                    }
+                };
                 (next, source)
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                eprintln!("cannot open journal: {error}");
+                (generation, None)
+            }
         };
-        collect_loop(&mut store, &generation, &options, source)
+        let mut source = source;
+        let tracker = GapTracker::from_store(&store)?;
+        collect_loop(
+            &mut store,
+            &generation,
+            &options,
+            command,
+            &mut source,
+            tracker,
+        )
     }
 
     fn collect_loop(
         store: &mut Store,
         generation: &str,
         options: &Options,
-        mut source: JournalSource,
+        command: Option<&Path>,
+        source: &mut Option<JournalSource>,
+        mut tracker: GapTracker,
     ) -> Result<(), AgentError> {
         loop {
-            let entries = source.next_batch()?;
+            if source.is_none() {
+                match open_source(command, None) {
+                    Ok(opened) => *source = Some(opened),
+                    Err(error) => {
+                        let reason = gap_reason(&error);
+                        eprintln!("journal unavailable: {error}");
+                        tracker.observe_error(store, reason)?;
+                        if options.once {
+                            return Err(error.into());
+                        }
+                        std::thread::sleep(Duration::from_millis(options.timeout_ms));
+                        continue;
+                    }
+                }
+            }
+            let entries = match source.as_mut().expect("source opened").next_batch() {
+                Ok(entries) => {
+                    tracker.observe_success(store)?;
+                    entries
+                }
+                Err(error) => {
+                    let reason = gap_reason(&error);
+                    eprintln!("journal poll failed ({reason}): {error}");
+                    tracker.observe_error(store, reason)?;
+                    if options.once {
+                        return Err(error.into());
+                    }
+                    std::thread::sleep(Duration::from_millis(options.timeout_ms));
+                    continue;
+                }
+            };
             for entry in entries {
                 match normalize_journal_entry(&entry, generation) {
                     Ok(Some(event)) => {
@@ -195,6 +318,109 @@ mod linux_runner {
             std::thread::sleep(Duration::from_millis(options.timeout_ms));
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use sentinel_linux_source::LinuxParseError;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct TempDb {
+            path: PathBuf,
+        }
+
+        impl TempDb {
+            fn new() -> Self {
+                let nanos = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                Self {
+                    path: std::env::temp_dir().join(format!(
+                        "sentinel-agent-gap-{}-{nanos}.db",
+                        std::process::id()
+                    )),
+                }
+            }
+        }
+
+        impl Drop for TempDb {
+            fn drop(&mut self) {
+                for suffix in ["", "-wal", "-shm"] {
+                    let mut path = self.path.clone().into_os_string();
+                    path.push(suffix);
+                    let _ = std::fs::remove_file(PathBuf::from(path));
+                }
+            }
+        }
+
+        #[test]
+        fn source_errors_map_to_stable_gap_reasons() {
+            assert_eq!(
+                gap_reason(&SourceError::Command("Permission denied".to_string())),
+                "journal_unavailable"
+            );
+            assert_eq!(
+                gap_reason(&SourceError::Io(std::io::Error::other("missing binary"))),
+                "journal_unavailable"
+            );
+            assert_eq!(
+                gap_reason(&SourceError::Parse(LinuxParseError::Json(
+                    "bad".to_string()
+                ))),
+                "journal_parse_failed"
+            );
+            assert_eq!(
+                gap_reason(&SourceError::StaleBookmark("cursor".to_string())),
+                "stale_bookmark"
+            );
+        }
+
+        #[test]
+        fn gap_tracker_records_one_gap_per_reason_and_resolves_on_success() {
+            let db = TempDb::new();
+            let mut store = Store::open(&db.path).unwrap();
+            let at = Utc::now();
+            store
+                .ensure_source_state("linux.journal", "local-1", at)
+                .unwrap();
+            let mut tracker = GapTracker::from_store(&store).unwrap();
+
+            tracker
+                .observe_error(&mut store, JOURNAL_UNAVAILABLE)
+                .unwrap();
+            tracker
+                .observe_error(&mut store, JOURNAL_UNAVAILABLE)
+                .unwrap();
+            let open = store.gaps(true).unwrap();
+            assert_eq!(open.len(), 1);
+            assert_eq!(open[0].reason, "journal_unavailable");
+            assert_eq!(
+                store.health().unwrap().degraded_reason.as_deref(),
+                Some("journal_unavailable")
+            );
+
+            // A new failure reason closes the old gap and opens the new one.
+            tracker
+                .observe_error(&mut store, JOURNAL_PARSE_FAILED)
+                .unwrap();
+            let open = store.gaps(true).unwrap();
+            assert_eq!(open.len(), 1);
+            assert_eq!(open[0].reason, "journal_parse_failed");
+            assert_eq!(store.gaps(false).unwrap().len(), 2);
+            assert!(store.gaps(false).unwrap()[0].recovered_at.is_some());
+
+            // Success resolves the open gap even in a fresh tracker/process.
+            let mut restarted = GapTracker::from_store(&store).unwrap();
+            assert!(!store.gaps(true).unwrap().is_empty());
+            restarted.observe_success(&mut store).unwrap();
+            assert!(store.gaps(true).unwrap().is_empty());
+            assert_eq!(store.health().unwrap().degraded_reason, None);
+
+            tracker.observe_success(&mut store).unwrap();
+            assert!(store.gaps(true).unwrap().is_empty());
+        }
     }
 }
 

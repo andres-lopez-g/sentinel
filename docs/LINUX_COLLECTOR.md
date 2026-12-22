@@ -37,7 +37,7 @@ sentinel-agent --database sentinel.db --once
 sentinel-agent --database sentinel.db --once --journalctl /path/to/journalctl
 ```
 
-On Linux the binary selects the journal runner automatically; `--channel` is Windows-only. `--database`, `--generation` (default `local-1`), `--timeout-ms` (default `1000`) and `--journalctl PATH` are optional, and `--once` runs one poll cycle. `--journalctl PATH` overrides the `journalctl` executable and is intended for tests and advanced operation (for example, a wrapper script); it does not exist on Windows. After a stale bookmark it reopens the same configured executable.
+On Linux the binary selects the journal runner automatically; `--channel` is Windows-only. `--database`, `--generation` (default `local-1`), `--timeout-ms` (default `1000`) and `--journalctl PATH` are optional, and `--once` runs one poll cycle. `--journalctl PATH` overrides the `journalctl` executable and is intended for tests and advanced operation (for example, a wrapper script); it does not exist on Windows. After a stale bookmark it reopens the same configured executable. In continuous mode a `journalctl` failure is recorded as a gap and retried after `--timeout-ms`; `--once` records the gap, persists it and exits nonzero so the failure is visible to a scheduler.
 
 ## Run as a systemd service
 
@@ -58,6 +58,18 @@ The packaging guide covers installation, verification, log locations, database p
 - Each admitted fact commits its own journal cursor as the bookmark in the same SQLite transaction, so a crash mid-batch cannot skip the rest of the batch.
 - On restart the stored cursor is validated with `journalctl --lines=0 --after-cursor=<cursor>`. If the journal rejects it (for example after journal rotation or vacuuming), the collector starts a new generation at the current tail and records a `stale_bookmark` gap with an unknown loss count.
 - Entries that are not authentication outcomes are ignored and do not create facts.
+
+## Health and failure behavior
+
+The collector ensures the `source_state` row (`linux.journal`) exists at startup, before the first poll, so a journal that fails immediately can still be recorded as a health gap. Failures from `journalctl` map to stable gap reasons:
+
+- `journal_unavailable`: the executable could not run, exited nonzero (for example missing binary or `Permission denied`), or its output was not readable UTF-8.
+- `journal_parse_failed`: stdout did not contain valid `journalctl -o json` lines.
+- `stale_bookmark`: retained for an unusable cursor on startup; see the recovery behavior above.
+
+While a failure persists, only one open gap is kept per reason: repeated polls print the error to stderr without inserting duplicate gap rows. If the reason changes, the previous gap is resolved and the new reason is recorded. When `next_batch()` succeeds again (even with an empty batch), the open journal failure gap is resolved and `health().degraded_reason` clears. A `stale_bookmark` gap represents historical data loss and remains open after recovery.
+
+In continuous mode the process stays alive: it records or updates the gap, sleeps `--timeout-ms` and retries opening/polling the journal. With `--once`, a journal failure records the gap in SQLite and exits with failure; a later successful `--once` run against the same database resolves any open journal failure gap and exits zero.
 
 ## SSH mapping
 
@@ -108,8 +120,8 @@ The dataset includes normal publickey/password logins and a five-failure burst f
 
 ## Verification status and limits
 
-- Unit tests cover message parsing, `invalid user` handling, byte-array messages, deterministic UUIDs, malformed records, NDJSON parsing, fake-`journalctl` tail/resume behavior and stale cursor detection.
-- The Linux integration test `apps/agent/tests/linux_agent.rs` runs the compiled `sentinel-agent` binary with `--once --journalctl <fake script>` and checks the resulting SQLite database: six admitted SSH facts (five failures plus one success), one critical alert and incident, persisted bookmark resume, and stale-bookmark recovery with a new generation and `stale_bookmark` gap.
+- Unit tests cover message parsing, `invalid user` handling, byte-array messages, deterministic UUIDs, malformed records, NDJSON parsing, fake-`journalctl` tail/resume behavior, stale cursor detection, error-to-gap-reason mapping and gap deduplication/resolution.
+- The Linux integration test `apps/agent/tests/linux_agent.rs` runs the compiled `sentinel-agent` binary with `--once --journalctl <fake script>` and checks the resulting SQLite database: six admitted SSH facts (five failures plus one success), one critical alert and incident, persisted bookmark resume, stale-bookmark recovery with a new generation and `stale_bookmark` gap, and a failing journal recording `journal_unavailable` with a new `source_state` then recovering on a later run (gap resolved, facts admitted).
 - `sentinel-agent --once` was smoke-tested on CachyOS with a readable journal; `sshd` was inactive there, so the batch was empty.
 - The systemd units are provided but clean-host install/restore and `systemd-analyze verify` on a live host are not yet part of CI.
-- Not covered yet: journal rotation/vacuum exercised on a live sshd host, non-systemd `auth.log` tailing, non-OpenSSH SSH daemons, journal read-permission failure reporting as a health gap, and silence/data-loss health rules for the Linux source.
+- Not covered yet: journal rotation/vacuum exercised on a live sshd host, non-systemd `auth.log` tailing, non-OpenSSH SSH daemons, and silence/data-loss health rules for the Linux source.

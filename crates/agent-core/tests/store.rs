@@ -111,6 +111,48 @@ fn retries_are_idempotent_and_conflicts_do_not_overwrite() {
 }
 
 #[test]
+fn ensure_source_state_creates_missing_state_without_overwriting_existing() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    assert!(store.source_state().unwrap().is_none());
+    let at = "2026-01-10T15:04:06Z".parse::<DateTime<Utc>>().unwrap();
+
+    store
+        .ensure_source_state("linux.journal", "local-1", at)
+        .unwrap();
+    let state = store.source_state().unwrap().unwrap();
+    assert_eq!(state.source, "linux.journal");
+    assert_eq!(state.generation, "local-1");
+    assert_eq!(state.last_record_id, None);
+    assert_eq!(state.bookmark_xml, None);
+    assert_eq!(state.degraded_reason, None);
+    let health = store.health().unwrap();
+    assert_eq!(health.source, "linux.journal");
+    assert_eq!(health.generation, "local-1");
+    assert_eq!(health.fact_count, 0);
+
+    // Once a record with a bookmark has been admitted, ensuring again must not
+    // reset the generation, bookmark or record id.
+    let (event, xml) = event_at(at, "1729");
+    store
+        .admit_with_bookmark(&event, &xml, Some("c6"), at)
+        .unwrap();
+    store
+        .ensure_source_state(
+            "linux.journal",
+            "other-generation",
+            at + Duration::seconds(5),
+        )
+        .unwrap();
+    let state = store.source_state().unwrap().unwrap();
+    assert_eq!(state.source, "linux.journal");
+    assert_eq!(state.generation, "lab-1");
+    assert_eq!(state.last_record_id, Some(1729));
+    assert_eq!(state.bookmark_xml.as_deref(), Some("c6"));
+    assert_eq!(state.updated_at, at);
+}
+
+#[test]
 fn bookmark_never_moves_backwards_within_a_generation() {
     let db = TempDb::new();
     let mut store = Store::open(&db.path).unwrap();
