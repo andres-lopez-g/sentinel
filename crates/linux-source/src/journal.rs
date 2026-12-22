@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -23,7 +23,7 @@ pub enum SourceError {
 }
 
 /// One `journalctl -o json` record. Unknown fields are ignored.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct JournalEntry {
     #[serde(rename = "__CURSOR")]
     pub cursor: String,

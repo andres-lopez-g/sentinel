@@ -1,7 +1,177 @@
 //! Local collector loop for the single-host profile.
 //!
-//! Reads the Windows Security channel, normalizes eligible logon events and
-//! commits each record with its bookmark in one local transaction.
+//! On Windows it reads the Security channel; on Linux it reads the systemd
+//! journal for OpenSSH authentication messages. Both normalize eligible logon
+//! events and commit each record with its bookmark in one local transaction.
+
+#[cfg(target_os = "linux")]
+mod linux_runner {
+    use std::env;
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+    use std::time::Duration;
+
+    use chrono::Utc;
+    use sentinel_agent_core::{Admission, Store, StoreError};
+    use sentinel_linux_source::{normalize_journal_entry, JournalSource, SourceError};
+    use thiserror::Error;
+
+    #[derive(Debug, Error)]
+    enum AgentError {
+        #[error("store: {0}")]
+        Store(#[from] StoreError),
+        #[error("source: {0}")]
+        Source(#[from] SourceError),
+        #[error("json: {0}")]
+        Json(#[from] serde_json::Error),
+        #[error("configuration: {0}")]
+        Configuration(String),
+    }
+
+    #[derive(Debug)]
+    struct Options {
+        database: PathBuf,
+        generation: String,
+        timeout_ms: u64,
+        once: bool,
+    }
+
+    impl Default for Options {
+        fn default() -> Self {
+            Self {
+                database: PathBuf::from("sentinel.db"),
+                generation: "local-1".to_string(),
+                timeout_ms: 1000,
+                once: false,
+            }
+        }
+    }
+
+    fn usage() {
+        eprintln!(
+            "usage: sentinel-agent [--database FILE] [--generation NAME] [--timeout-ms N] [--once]"
+        );
+    }
+
+    fn options() -> Result<Options, AgentError> {
+        let mut options = Options::default();
+        let mut args = env::args().skip(1);
+        while let Some(flag) = args.next() {
+            match flag.as_str() {
+                "--once" => options.once = true,
+                "--help" | "-h" => {
+                    usage();
+                    return Err(AgentError::Configuration("help".to_string()));
+                }
+                other => {
+                    let value = args.next().ok_or_else(|| {
+                        AgentError::Configuration(format!("{other} needs a value"))
+                    })?;
+                    match other {
+                        "--database" => options.database = PathBuf::from(value),
+                        "--generation" => options.generation = value,
+                        "--timeout-ms" => {
+                            options.timeout_ms = value.parse::<u64>().map_err(|_| {
+                                AgentError::Configuration("invalid --timeout-ms".to_string())
+                            })?;
+                        }
+                        _ => {
+                            usage();
+                            return Err(AgentError::Configuration(format!(
+                                "unknown option {other}"
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        if options.timeout_ms == 0 {
+            return Err(AgentError::Configuration(
+                "--timeout-ms must be positive".to_string(),
+            ));
+        }
+        Ok(options)
+    }
+
+    pub fn main() -> ExitCode {
+        match run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(AgentError::Configuration(message)) if message == "help" => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sentinel-agent stopped: {error}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    fn run() -> Result<(), AgentError> {
+        let options = options()?;
+        let mut store = Store::open(&options.database)?;
+        let state = store.source_state()?;
+        let generation = state
+            .map(|value| value.generation)
+            .unwrap_or_else(|| options.generation.clone());
+        let bookmark = store.bookmark()?;
+        let last_record_id = store.source_state()?.and_then(|value| value.last_record_id);
+
+        let (generation, source) = match JournalSource::open(bookmark.as_deref()) {
+            Ok(source) => (generation, source),
+            Err(error) if bookmark.is_some() => {
+                // Like the Windows collector: a cursor the journal no longer
+                // accepts starts a new generation with an unknown-size gap.
+                eprintln!("journal cursor is unusable, starting a new generation: {error}");
+                let next = format!("{}-{}", generation, Utc::now().timestamp_millis());
+                store.begin_generation(&next, Utc::now())?;
+                store.record_gap("stale_bookmark", last_record_id, None, Utc::now())?;
+                let source = JournalSource::open(None)?;
+                (next, source)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        collect_loop(&mut store, &generation, &options, source)
+    }
+
+    fn collect_loop(
+        store: &mut Store,
+        generation: &str,
+        options: &Options,
+        mut source: JournalSource,
+    ) -> Result<(), AgentError> {
+        loop {
+            let entries = source.next_batch()?;
+            for entry in entries {
+                match normalize_journal_entry(&entry, generation) {
+                    Ok(Some(event)) => {
+                        let raw = serde_json::to_string(&entry)?;
+                        match store.admit_with_bookmark(
+                            &event,
+                            &raw,
+                            Some(entry.cursor()),
+                            Utc::now(),
+                        ) {
+                            Ok(Admission::Inserted) => {
+                                println!("admitted {} (record {})", event.event.id, entry.cursor());
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                eprintln!("cannot admit record {}: {error}", entry.cursor());
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        eprintln!("cannot normalize record {}: {error}", entry.cursor());
+                    }
+                }
+            }
+            if options.once {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(options.timeout_ms));
+        }
+        Ok(())
+    }
+}
 
 #[cfg(windows)]
 mod windows_runner {
@@ -98,7 +268,7 @@ mod windows_runner {
         let state = store.source_state()?;
         let generation = state
             .map(|value| value.generation)
-            .unwrap_or(options.generation);
+            .unwrap_or_else(|| options.generation.clone());
         let bookmark = store.bookmark()?;
         let last_record_id = store.source_state()?.and_then(|value| value.last_record_id);
 
@@ -177,8 +347,13 @@ fn main() -> std::process::ExitCode {
     windows_runner::main()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    eprintln!("sentinel-agent requires Windows Event Log and is not available on this platform");
+    linux_runner::main()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn main() -> std::process::ExitCode {
+    eprintln!("sentinel-agent supports Windows Event Log and Linux systemd journal");
     std::process::ExitCode::FAILURE
 }

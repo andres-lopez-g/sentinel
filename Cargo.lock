@@ -587,8 +587,10 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "sentinel-agent-core",
+ "sentinel-linux-source",
  "sentinel-protocol",
  "sentinel-windows-source",
+ "serde_json",
  "thiserror",
 ]
 
