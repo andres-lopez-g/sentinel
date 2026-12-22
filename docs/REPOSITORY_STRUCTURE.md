@@ -1,15 +1,16 @@
 # Repository and engineering standards
 
-Phase 0 contained the design under docs, a contributor guide, documentation checks and the license. Phase 1 introduces the Cargo workspace, the pinned toolchain, `crates/protocol` (event model, validation and Windows parsing), `crates/agent-core` (SQLite spool, bookmarks, gaps and retention), `crates/windows-source` (Event Log pull subscription) and `apps/agent` (collector loop). Introduce each remaining runtime directory with its first working feature.
+Phase 0 contained the design under docs, a contributor guide, documentation checks and the license. Phase 1 introduces the Cargo workspace, the pinned toolchain, `crates/protocol` (event model, validation and Windows parsing), `crates/agent-core` (SQLite spool, bookmarks, gaps, retention and analyst queries), `crates/windows-source` (Event Log pull subscription), `apps/agent` (collector loop and synthetic replay tool), and the local-profile `apps/api` + `apps/web` loopback API and embedded explorer. Introduce each remaining runtime directory with its first working feature.
 
 ```text
 apps/
-  agent/                 native service entry points and OS packaging hooks
-  server/                ingest, enrollment, query and worker composition
-  web/                   typed analyst UI
+  agent/                 native collector entry point, replay tool and OS packaging hooks
+  api/                   local-profile loopback HTTP API and embedded explorer server
+  web/                   self-contained analyst explorer UI (HTML/CSS/JS)
+  server/                fleet ingest, enrollment, query and worker composition
 crates/
   protocol/              wire types and validation
-  agent-core/            durable spool, transport and source health
+  agent-core/            durable spool, source health and analyst queries
   windows-source/        Event Log handles, XML mapping and bookmarks
   linux-source/          journal mapping and cursors (Phase 2)
   detection/             pure rules, correlation and scoring (Phase 3)

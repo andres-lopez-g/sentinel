@@ -21,6 +21,21 @@ One SQLite file in WAL mode holds facts (12 months), compressed raw XML (30 days
 - If the bookmark is rejected, the agent starts a new source generation at the current tail and records `stale_bookmark` with an **unknown** loss count. Record numbers can restart after a channel clear, so they are never treated as globally unique.
 - Channel health is degraded below 64 MB of configured size or below 24 hours of coverage; the reason is recorded as a gap and cleared on recovery. A smaller channel or shorter horizon can destroy unread evidence during downtime.
 
+## Synthetic replay
+
+`sentinel-replay` is a cross-platform helper that admits XML fixtures or a generated demo dataset through the same `Store::admit` path as the collector:
+
+```bash
+sentinel-replay --database sentinel.db --demo
+sentinel-replay --database sentinel.db --generation lab-1 fixture-4624.xml fixture-4625.xml
+```
+
+The generated dataset contains 33 events across roughly ten hours, including a five-failure network logon burst followed by a successful logon for the same account and IP. It is synthetic demo data, not evidence about a real Windows channel.
+
+## Loopback API and explorer
+
+`sentinel-api --database sentinel.db` opens SQLite and serves an embedded analyst explorer on `127.0.0.1:8787` by default. Non-loopback bind addresses are refused. API routes require a bearer token stored in `<database>.token` with mode `0600` on Unix; the CLI prints a one-time URL with the token in the fragment so the UI can store it in `sessionStorage`. The analyzer can filter by occurrence or receipt window, code, outcome, account, source IP and generation, page with keyset cursors, inspect normalized and raw evidence, and review gap records. See [LOOPBACK_API.md](LOOPBACK_API.md) for the contract.
+
 ## Not implemented yet
 
-Windows service installation and removal, ACL configuration, the loopback query API, the browser explorer, backup/restore tooling, and measured resource budgets. Native collection has only been compiled and unit-tested here; it still requires the clean-VM privilege and rollover tests described in the [testing strategy](TESTING_STRATEGY.md) before release acceptance.
+Windows service installation and removal, Windows ACL configuration for the token file, clean-VM privilege and rollover verification, backup/restore tooling, Linux journal collection and measured resource budgets. Native Windows collection has only been compiled and tested in CI here; it still requires the clean-VM privilege and rollover tests described in the [testing strategy](TESTING_STRATEGY.md) before release acceptance.

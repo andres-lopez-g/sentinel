@@ -1,5 +1,7 @@
 # HTTP contract proposal · v1
 
+> **Local-profile implementation.** The single-host release implements a narrower loopback contract documented in [LOOPBACK_API.md](LOOPBACK_API.md): bearer-token auth, `/api/v1/health`, `/api/v1/events`, `/api/v1/events/{generation}/{record_id}` and `/api/v1/gaps`. The fleet routes below remain the design for the later central server.
+
 Separate agent and analyst listeners. JSON requests use UTF-8. Unknown major versions fail. Event schema version evolves independently of the URL. Bind sessions to roles server-side. Return a server request ID on all HTTP responses. Errors use a stable code, message and optional item indexes. Logs contain the request ID.
 
 | Method and route | Caller | Request and successful result |
