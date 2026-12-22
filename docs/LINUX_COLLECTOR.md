@@ -35,9 +35,13 @@ sentinel-agent --database sentinel.db --once
 
 # Advanced/testing: use a specific journalctl executable
 sentinel-agent --database sentinel.db --once --journalctl /path/to/journalctl
+
+# Tune journal retention/silence health (defaults shown; 0 disables a check)
+sentinel-agent --database sentinel.db \
+  --min-coverage-hours 24 --max-silence-hours 24 --health-interval-seconds 60
 ```
 
-On Linux the binary selects the journal runner automatically; `--channel` is Windows-only. `--database`, `--generation` (default `local-1`), `--timeout-ms` (default `1000`) and `--journalctl PATH` are optional, and `--once` runs one poll cycle. `--journalctl PATH` overrides the `journalctl` executable and is intended for tests and advanced operation (for example, a wrapper script); it does not exist on Windows. After a stale bookmark it reopens the same configured executable. In continuous mode a `journalctl` failure is recorded as a gap and retried after `--timeout-ms`; `--once` records the gap, persists it and exits nonzero so the failure is visible to a scheduler.
+On Linux the binary selects the journal runner automatically; `--channel` is Windows-only. `--database`, `--generation` (default `local-1`), `--timeout-ms` (default `1000`), `--journalctl PATH`, `--min-coverage-hours N` (default `24`), `--max-silence-hours N` (default `24`) and `--health-interval-seconds N` (default `60`, must be positive) are optional, and `--once` runs one poll cycle. `--journalctl PATH` overrides the `journalctl` executable and is intended for tests and advanced operation (for example, a wrapper script); it does not exist on Windows. After a stale bookmark it reopens the same configured executable. In continuous mode a `journalctl` failure is recorded as a gap and retried after `--timeout-ms`; `--once` records the gap, persists it and exits nonzero so the failure is visible to a scheduler.
 
 ## Run as a systemd service
 
@@ -70,6 +74,17 @@ The collector ensures the `source_state` row (`linux.journal`) exists at startup
 While a failure persists, only one open gap is kept per reason: repeated polls print the error to stderr without inserting duplicate gap rows. If the reason changes, the previous gap is resolved and the new reason is recorded. When `next_batch()` succeeds again (even with an empty batch), the open journal failure gap is resolved and `health().degraded_reason` clears. A `stale_bookmark` gap represents historical data loss and remains open after recovery.
 
 In continuous mode the process stays alive: it records or updates the gap, sleeps `--timeout-ms` and retries opening/polling the journal. With `--once`, a journal failure records the gap in SQLite and exits with failure; a later successful `--once` run against the same database resolves any open journal failure gap and exits zero.
+
+### Coverage and silence health
+
+The collector also checks whether the systemd journal itself is still retaining usable history and recently accepted entries. These checks query the **global** journal (no `--identifier=sshd` filter) so a host with no SSH traffic is not marked degraded just because its sshd slice is empty. The same configured `--journalctl` executable is used by tests.
+
+- `--min-coverage-hours N` (default `24`): requires the journal to contain an entry at or before `now - N hours`. When `N > 0`, the probe runs `journalctl --no-pager --output=json --lines=1 --until=<RFC3339 UTC cutoff>` and reports `journal_coverage_low` if there is no history at that cutoff.
+- `--max-silence-hours N` (default `24`): requires the newest global journal entry to be no older than `N` hours. The probe runs `journalctl --no-pager --output=json --lines=1`; no entry or an entry strictly older than the limit reports `journal_silence`. An entry exactly at the threshold is healthy.
+- Setting either value to `0` disables that check and skips its query. Setting both to `0` disables health checks entirely: no health queries run and no health gaps are created or changed.
+- `--health-interval-seconds N` (default `60`, must be positive): in continuous mode health is checked at startup and then at most once per interval, not on every `--timeout-ms` poll. `--once` checks health once before polling and then exits.
+
+Health reasons are stable and reported in deterministic order (`journal_silence`, then `journal_coverage_low`). Each check is independent: an empty journal with both checks enabled and no older history reports both reasons. Health gaps are managed independently from read/parse failures: at most one open gap is kept per health reason, repeated intervals do not duplicate it, switching reasons resolves the previous reason, and a healthy assessment resolves all health gaps. A successful batch poll does not resolve coverage/silence gaps, a healthy journal check does not resolve `journal_unavailable`/`journal_parse_failed`, and a `stale_bookmark` gap remains open as historical loss. Degraded health records/settles gaps but does not make `--once` exit nonzero when reads still succeed; a command, I/O or JSON parse failure in a health probe is logged to stderr without crashing and leaves existing health gaps unchanged (the regular poll path records the read failure gap).
 
 ## SSH mapping
 
@@ -120,8 +135,8 @@ The dataset includes normal publickey/password logins and a five-failure burst f
 
 ## Verification status and limits
 
-- Unit tests cover message parsing, `invalid user` handling, byte-array messages, deterministic UUIDs, malformed records, NDJSON parsing, fake-`journalctl` tail/resume behavior, stale cursor detection, error-to-gap-reason mapping and gap deduplication/resolution.
-- The Linux integration test `apps/agent/tests/linux_agent.rs` runs the compiled `sentinel-agent` binary with `--once --journalctl <fake script>` and checks the resulting SQLite database: six admitted SSH facts (five failures plus one success), one critical alert and incident, persisted bookmark resume, stale-bookmark recovery with a new generation and `stale_bookmark` gap, and a failing journal recording `journal_unavailable` with a new `source_state` then recovering on a later run (gap resolved, facts admitted).
+- Unit tests cover message parsing, `invalid user` handling, byte-array messages, deterministic UUIDs, malformed records, NDJSON parsing, fake-`journalctl` tail/resume behavior, stale cursor detection, error-to-gap-reason mapping and gap deduplication/resolution. Health unit tests cover exact boundary behavior, disabled thresholds, both-reasons ordering, fake global queries without identifier filters, missing coverage/silence, health command/parse error propagation and health-gap deduplication/independence from poll and stale-bookmark gaps.
+- The Linux integration test `apps/agent/tests/linux_agent.rs` runs the compiled `sentinel-agent` binary with `--once --journalctl <fake script>` (and one continuous interval test) and checks the resulting SQLite database: six admitted SSH facts (five failures plus one success), one critical alert and incident, persisted bookmark resume, stale-bookmark recovery with a new generation and `stale_bookmark` gap, a failing journal recording `journal_unavailable` with a new `source_state` then recovering on a later run (gap resolved, facts admitted), healthy journal with no health gaps, `journal_coverage_low` opening and resolving when history returns, `journal_silence` deduplicating and resolving on new entries, disabled health checks avoiding health queries/gaps, and health probes respecting the interval in continuous mode.
 - `sentinel-agent --once` was smoke-tested on CachyOS with a readable journal; `sshd` was inactive there, so the batch was empty.
 - The systemd units are provided but clean-host install/restore and `systemd-analyze verify` on a live host are not yet part of CI.
-- Not covered yet: journal rotation/vacuum exercised on a live sshd host, non-systemd `auth.log` tailing, non-OpenSSH SSH daemons, and silence/data-loss health rules for the Linux source.
+- Not covered yet: journal rotation/retention/vacuum exercised on a live sshd host (including real journald retention and silence transitions), non-systemd `auth.log` tailing, and non-OpenSSH SSH daemons.
