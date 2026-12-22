@@ -6,14 +6,18 @@
 
 #[cfg(target_os = "linux")]
 mod linux_runner {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::env;
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use chrono::Utc;
     use sentinel_agent_core::{Admission, Store, StoreError};
-    use sentinel_linux_source::{normalize_journal_entry, JournalSource, SourceError};
+    use sentinel_linux_source::{
+        normalize_journal_entry, JournalHealthThresholds, JournalSource, SourceError,
+        JOURNAL_COVERAGE_LOW, JOURNAL_SILENCE,
+    };
     use thiserror::Error;
 
     #[derive(Debug, Error)]
@@ -35,6 +39,9 @@ mod linux_runner {
         timeout_ms: u64,
         once: bool,
         journalctl: Option<PathBuf>,
+        min_coverage_hours: u32,
+        max_silence_hours: u32,
+        health_interval_seconds: u64,
     }
 
     impl Default for Options {
@@ -45,16 +52,28 @@ mod linux_runner {
                 timeout_ms: 1000,
                 once: false,
                 journalctl: None,
+                min_coverage_hours: 24,
+                max_silence_hours: 24,
+                health_interval_seconds: 60,
             }
         }
     }
 
     fn usage() {
         eprintln!(
-            "usage: sentinel-agent [--database FILE] [--generation NAME] [--timeout-ms N] [--once] [--journalctl PATH]"
+            "usage: sentinel-agent [--database FILE] [--generation NAME] [--timeout-ms N] [--once] [--journalctl PATH] [--min-coverage-hours N] [--max-silence-hours N] [--health-interval-seconds N]"
         );
         eprintln!(
             "  --journalctl PATH  override the journalctl executable (tests and advanced operation; Linux only)"
+        );
+        eprintln!(
+            "  --min-coverage-hours N  require journal history older than N hours (default 24; 0 disables; Linux only)"
+        );
+        eprintln!(
+            "  --max-silence-hours N  degrade when the newest journal entry is older than N hours (default 24; 0 disables; Linux only)"
+        );
+        eprintln!(
+            "  --health-interval-seconds N  seconds between journal health checks (default 60, must be positive; Linux only)"
         );
     }
 
@@ -81,6 +100,26 @@ mod linux_runner {
                                 AgentError::Configuration("invalid --timeout-ms".to_string())
                             })?;
                         }
+                        "--min-coverage-hours" => {
+                            options.min_coverage_hours = value.parse::<u32>().map_err(|_| {
+                                AgentError::Configuration(
+                                    "invalid --min-coverage-hours".to_string(),
+                                )
+                            })?;
+                        }
+                        "--max-silence-hours" => {
+                            options.max_silence_hours = value.parse::<u32>().map_err(|_| {
+                                AgentError::Configuration("invalid --max-silence-hours".to_string())
+                            })?;
+                        }
+                        "--health-interval-seconds" => {
+                            options.health_interval_seconds =
+                                value.parse::<u64>().map_err(|_| {
+                                    AgentError::Configuration(
+                                        "invalid --health-interval-seconds".to_string(),
+                                    )
+                                })?;
+                        }
                         _ => {
                             usage();
                             return Err(AgentError::Configuration(format!(
@@ -94,6 +133,11 @@ mod linux_runner {
         if options.timeout_ms == 0 {
             return Err(AgentError::Configuration(
                 "--timeout-ms must be positive".to_string(),
+            ));
+        }
+        if options.health_interval_seconds == 0 {
+            return Err(AgentError::Configuration(
+                "--health-interval-seconds must be positive".to_string(),
             ));
         }
         if let Some(journalctl) = &options.journalctl {
@@ -130,6 +174,14 @@ mod linux_runner {
 
     fn is_journal_failure_reason(reason: &str) -> bool {
         matches!(reason, JOURNAL_UNAVAILABLE | JOURNAL_PARSE_FAILED)
+    }
+
+    fn health_reason(reason: &str) -> Option<&'static str> {
+        match reason {
+            JOURNAL_SILENCE => Some(JOURNAL_SILENCE),
+            JOURNAL_COVERAGE_LOW => Some(JOURNAL_COVERAGE_LOW),
+            _ => None,
+        }
     }
 
     /// Tracks the currently open journal health gap so repeated poll failures
@@ -188,6 +240,94 @@ mod linux_runner {
         }
     }
 
+    /// Tracks coverage/silence gaps independently from poll failures. Exactly
+    /// one open gap is kept per active health reason, changing reasons resolves
+    /// the previous one, and a healthy assessment resolves them all. Poll
+    /// successes never touch these gaps, and `stale_bookmark` stays open.
+    #[derive(Debug, Default)]
+    struct HealthGapTracker {
+        open: BTreeMap<&'static str, i64>,
+    }
+
+    impl HealthGapTracker {
+        fn from_store(store: &Store) -> Result<Self, StoreError> {
+            let mut tracker = Self::default();
+            for gap in store.gaps(true)? {
+                if let Some(reason) = health_reason(&gap.reason) {
+                    tracker.open.entry(reason).or_insert(gap.id);
+                }
+            }
+            Ok(tracker)
+        }
+
+        fn observe(
+            &mut self,
+            store: &mut Store,
+            reasons: &[&'static str],
+        ) -> Result<(), StoreError> {
+            let at = Utc::now();
+            let target: BTreeSet<&'static str> = reasons.iter().copied().collect();
+            let mut existing = BTreeMap::new();
+            for gap in store.gaps(true)? {
+                let Some(reason) = health_reason(&gap.reason) else {
+                    continue;
+                };
+                if target.contains(reason) && !existing.contains_key(reason) {
+                    existing.insert(reason, gap.id);
+                } else {
+                    // Inactive health gap or a duplicate open gap for the
+                    // same reason.
+                    store.resolve_gap(gap.id, at)?;
+                }
+            }
+            // Drop cached ids that are no longer open (for example, resolved
+            // by another process).
+            self.open
+                .retain(|reason, id| existing.get(reason) == Some(id));
+
+            let mut next = BTreeMap::new();
+            for &reason in reasons {
+                if next.contains_key(reason) {
+                    continue;
+                }
+                let id = match existing.get(reason) {
+                    Some(&id) => id,
+                    None => {
+                        let last_good =
+                            store.source_state()?.and_then(|value| value.last_record_id);
+                        store.record_gap(reason, last_good, None, at)?
+                    }
+                };
+                next.insert(reason, id);
+            }
+            self.open = next;
+            Ok(())
+        }
+    }
+
+    fn check_journal_health(
+        store: &mut Store,
+        source: &JournalSource,
+        tracker: &mut HealthGapTracker,
+        thresholds: &JournalHealthThresholds,
+    ) -> Result<(), AgentError> {
+        match source.health(Utc::now(), thresholds) {
+            Ok(health) => {
+                if health.degraded {
+                    eprintln!("journal health degraded: {}", health.reasons.join(","));
+                }
+                tracker.observe(store, &health.reasons)?;
+            }
+            Err(error) => {
+                // The regular poll path records command/parse failures as
+                // journal_unavailable/journal_parse_failed; a health probe
+                // failure is logged and leaves existing health gaps intact.
+                eprintln!("journal health check failed: {error}");
+            }
+        }
+        Ok(())
+    }
+
     pub fn main() -> ExitCode {
         match run() {
             Ok(()) => ExitCode::SUCCESS,
@@ -237,6 +377,7 @@ mod linux_runner {
         };
         let mut source = source;
         let tracker = GapTracker::from_store(&store)?;
+        let health_tracker = HealthGapTracker::from_store(&store)?;
         collect_loop(
             &mut store,
             &generation,
@@ -244,6 +385,7 @@ mod linux_runner {
             command,
             &mut source,
             tracker,
+            health_tracker,
         )
     }
 
@@ -254,7 +396,15 @@ mod linux_runner {
         command: Option<&Path>,
         source: &mut Option<JournalSource>,
         mut tracker: GapTracker,
+        mut health_tracker: HealthGapTracker,
     ) -> Result<(), AgentError> {
+        let thresholds = JournalHealthThresholds {
+            min_coverage_hours: options.min_coverage_hours,
+            max_silence_hours: options.max_silence_hours,
+        };
+        let health_enabled = thresholds.min_coverage_hours > 0 || thresholds.max_silence_hours > 0;
+        let health_interval = Duration::from_secs(options.health_interval_seconds);
+        let mut last_health_check: Option<Instant> = None;
         loop {
             if source.is_none() {
                 match open_source(command, None) {
@@ -269,6 +419,21 @@ mod linux_runner {
                         std::thread::sleep(Duration::from_millis(options.timeout_ms));
                         continue;
                     }
+                }
+            }
+            if health_enabled {
+                let due = options.once
+                    || last_health_check
+                        .map(|last| last.elapsed() >= health_interval)
+                        .unwrap_or(true);
+                if due {
+                    check_journal_health(
+                        store,
+                        source.as_ref().expect("source opened"),
+                        &mut health_tracker,
+                        &thresholds,
+                    )?;
+                    last_health_check = Some(Instant::now());
                 }
             }
             let entries = match source.as_mut().expect("source opened").next_batch() {
@@ -420,6 +585,120 @@ mod linux_runner {
 
             tracker.observe_success(&mut store).unwrap();
             assert!(store.gaps(true).unwrap().is_empty());
+        }
+
+        fn prepared_store() -> (TempDb, Store) {
+            let db = TempDb::new();
+            let mut store = Store::open(&db.path).unwrap();
+            store
+                .ensure_source_state("linux.journal", "local-1", Utc::now())
+                .unwrap();
+            (db, store)
+        }
+
+        #[test]
+        fn health_gap_tracker_keeps_one_gap_per_reason_and_resolves_on_recovery() {
+            let (_db, mut store) = prepared_store();
+            let mut tracker = HealthGapTracker::from_store(&store).unwrap();
+
+            tracker.observe(&mut store, &[JOURNAL_SILENCE]).unwrap();
+            let first_id = store.gaps(true).unwrap()[0].id;
+            tracker.observe(&mut store, &[JOURNAL_SILENCE]).unwrap();
+            assert_eq!(store.gaps(true).unwrap().len(), 1);
+            assert_eq!(store.gaps(true).unwrap()[0].id, first_id);
+            assert_eq!(store.gaps(false).unwrap().len(), 1);
+            assert_eq!(
+                store.health().unwrap().degraded_reason.as_deref(),
+                Some(JOURNAL_SILENCE)
+            );
+
+            // Both reasons can be open at once, one row each.
+            tracker
+                .observe(&mut store, &[JOURNAL_SILENCE, JOURNAL_COVERAGE_LOW])
+                .unwrap();
+            let open = store.gaps(true).unwrap();
+            assert_eq!(open.len(), 2);
+            assert_eq!(open[0].reason, JOURNAL_SILENCE);
+            assert_eq!(open[0].id, first_id);
+            assert_eq!(open[1].reason, JOURNAL_COVERAGE_LOW);
+            tracker
+                .observe(&mut store, &[JOURNAL_SILENCE, JOURNAL_COVERAGE_LOW])
+                .unwrap();
+            assert_eq!(store.gaps(true).unwrap().len(), 2);
+            assert_eq!(store.gaps(false).unwrap().len(), 2);
+
+            // Changing reasons resolves the reason that disappeared.
+            tracker
+                .observe(&mut store, &[JOURNAL_COVERAGE_LOW])
+                .unwrap();
+            let open = store.gaps(true).unwrap();
+            assert_eq!(open.len(), 1);
+            assert_eq!(open[0].reason, JOURNAL_COVERAGE_LOW);
+            assert_eq!(
+                store.health().unwrap().degraded_reason.as_deref(),
+                Some(JOURNAL_COVERAGE_LOW)
+            );
+            assert_eq!(store.gaps(false).unwrap().len(), 2);
+            assert!(store.gaps(false).unwrap()[0].recovered_at.is_some());
+
+            // Switching back opens the missing reason again without
+            // duplicating the still-open one.
+            tracker.observe(&mut store, &[JOURNAL_SILENCE]).unwrap();
+            let open = store.gaps(true).unwrap();
+            assert_eq!(open.len(), 1);
+            assert_eq!(open[0].reason, JOURNAL_SILENCE);
+            assert_eq!(store.gaps(false).unwrap().len(), 3);
+            assert_eq!(
+                store.health().unwrap().degraded_reason.as_deref(),
+                Some(JOURNAL_SILENCE)
+            );
+
+            // A restarted tracker adopts the open gap instead of duplicating.
+            let mut restarted = HealthGapTracker::from_store(&store).unwrap();
+            restarted.observe(&mut store, &[JOURNAL_SILENCE]).unwrap();
+            assert_eq!(store.gaps(true).unwrap().len(), 1);
+            assert_eq!(store.gaps(false).unwrap().len(), 3);
+
+            // Healthy resolves every health gap.
+            restarted.observe(&mut store, &[]).unwrap();
+            assert!(store.gaps(true).unwrap().is_empty());
+            assert_eq!(store.health().unwrap().degraded_reason, None);
+        }
+
+        #[test]
+        fn poll_success_and_health_success_do_not_resolve_each_others_gaps() {
+            let (_db, mut store) = prepared_store();
+            let mut poll_tracker = GapTracker::from_store(&store).unwrap();
+            let mut health_tracker = HealthGapTracker::from_store(&store).unwrap();
+
+            health_tracker
+                .observe(&mut store, &[JOURNAL_SILENCE])
+                .unwrap();
+            poll_tracker
+                .observe_error(&mut store, JOURNAL_UNAVAILABLE)
+                .unwrap();
+            store
+                .record_gap(STALE_BOOKMARK, None, None, Utc::now())
+                .unwrap();
+            assert_eq!(store.gaps(true).unwrap().len(), 3);
+
+            // A successful poll resolves read failures only.
+            poll_tracker.observe_success(&mut store).unwrap();
+            let open = store.gaps(true).unwrap();
+            assert_eq!(open.len(), 2);
+            assert!(open.iter().all(|gap| gap.reason != JOURNAL_UNAVAILABLE));
+            assert!(open.iter().any(|gap| gap.reason == JOURNAL_SILENCE));
+            assert!(open.iter().any(|gap| gap.reason == STALE_BOOKMARK));
+
+            // A healthy journal check resolves health gaps only.
+            health_tracker.observe(&mut store, &[]).unwrap();
+            let open = store.gaps(true).unwrap();
+            assert_eq!(open.len(), 1);
+            assert_eq!(open[0].reason, STALE_BOOKMARK);
+            assert_eq!(
+                store.health().unwrap().degraded_reason.as_deref(),
+                Some(STALE_BOOKMARK)
+            );
         }
     }
 }

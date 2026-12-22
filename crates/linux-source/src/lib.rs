@@ -4,9 +4,14 @@
 //! synthetic replay tool can exercise it without systemd. The `journalctl`
 //! wrapper at the bottom is the only code that touches the host.
 
+mod health;
 mod journal;
 mod parser;
 
+pub use health::{
+    assess_journal_health, JournalHealth, JournalHealthThresholds, JOURNAL_COVERAGE_LOW,
+    JOURNAL_SILENCE,
+};
 pub use journal::{parse_entries, JournalEntry, JournalSource, SourceError};
 pub use parser::{
     normalize_journal_entry, parse_ssh_message, SshAuth, FAILURE_CODE, LINUX_JOURNAL_SOURCE,

@@ -520,10 +520,9 @@ impl Store {
             params![format_time(at), id],
         )?;
         transaction.execute(
-            "UPDATE source_state SET degraded_reason = NULL, updated_at = ?1
-             WHERE id = 1 AND NOT EXISTS (
-                SELECT 1 FROM gap WHERE recovered_at IS NULL
-             )",
+            "UPDATE source_state SET degraded_reason = (
+                SELECT reason FROM gap WHERE recovered_at IS NULL ORDER BY id DESC LIMIT 1
+             ), updated_at = ?1 WHERE id = 1",
             params![format_time(at)],
         )?;
         audit(&transaction, at, "gap_resolved", &id.to_string())?;

@@ -13,7 +13,7 @@ Sentinel is a self-hosted security information and event management platform for
 - `apps/api` + `apps/web` — loopback HTTP API with bearer-token auth, request IDs, detection/incident workflow and an embedded analyst explorer.
 - `packaging/systemd` — hardened systemd units for the Linux collector and loopback API.
 
-Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, live Linux service installation verification and live journal rotation/health verification, additional detection families and measured performance budgets. See [agent operations](docs/AGENT_OPERATIONS.md), [backup and restore](docs/BACKUP_RESTORE.md), [Linux collector](docs/LINUX_COLLECTOR.md), [systemd packaging](packaging/systemd/README.md), [loopback API](docs/LOOPBACK_API.md) and [detection rules](docs/DETECTION_RULES.md) for what the code does today.
+Still pending: Windows service packaging and clean-VM privilege/rollover verification, Windows token-file ACL hardening, live Linux service installation verification and live journal rotation/retention on a real sshd host, additional detection families and measured performance budgets. See [agent operations](docs/AGENT_OPERATIONS.md), [backup and restore](docs/BACKUP_RESTORE.md), [Linux collector](docs/LINUX_COLLECTOR.md), [systemd packaging](packaging/systemd/README.md), [loopback API](docs/LOOPBACK_API.md) and [detection rules](docs/DETECTION_RULES.md) for what the code does today.
 
 ## Quick start (synthetic demo)
 
