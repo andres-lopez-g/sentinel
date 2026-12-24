@@ -1432,7 +1432,12 @@ fn alert_meta_line(alert: &AlertDetail) -> String {
     if !source_ip.is_empty() {
         parts.push(format!("IP {source_ip}"));
     }
-    parts.push(format!("{} coincidencias", a.matched_count));
+    let unit = if a.matched_count == 1 {
+        "coincidencia"
+    } else {
+        "coincidencias"
+    };
+    parts.push(format!("{} {unit}", a.matched_count));
     parts.push(format!(
         "ventana {} — {}",
         format_utc_short(&a.window_start),
@@ -2636,12 +2641,12 @@ mod tests {
         alert.alert.matched_count = 1;
         assert_eq!(
             alert_meta_line(&alert),
-            "authentication · edge-01 / j.doe · 1 coincidencias · ventana 12-22 19:07:39Z — 12-22 19:16:39Z"
+            "authentication · edge-01 / j.doe · 1 coincidencia · ventana 12-22 19:07:39Z — 12-22 19:16:39Z"
         );
         alert.alert.source_ip = "   ".into();
         assert_eq!(
             alert_meta_line(&alert),
-            "authentication · edge-01 / j.doe · 1 coincidencias · ventana 12-22 19:07:39Z — 12-22 19:16:39Z"
+            "authentication · edge-01 / j.doe · 1 coincidencia · ventana 12-22 19:07:39Z — 12-22 19:16:39Z"
         );
     }
 }
