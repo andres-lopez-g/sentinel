@@ -30,7 +30,40 @@ Synthetic agent payload, using nested JSON. Agent identity and receipt metadata 
 }
 ```
 
-Require schema version, UTC RFC 3339 event time, UUID, category, kind, outcome (success/failure/unknown), code, OS type, source and parser version. For Windows require provider, generation and channel-local record ID. Host name and account are endpoint claims. Map TargetUserName/TargetUserSid to user.name/user.id, IpAddress to source.ip and LogonType to a typed source extension. Missing or placeholder values stay absent. Linux maps OpenSSH `Accepted`/`Failed` messages to codes `1001`/`1002`, uses `logon_type: 3` (network), stores the journal cursor as `record_id` with `sentinel.source` `linux.journal`, and keeps the boot ID in the raw journal payload. The local spool additionally stores the normalized event JSON in `fact.normalized_json` so evidence detail survives raw-payload expiry. Preserve timestamps separately for occurrence, agent observation when available and server receipt. Enrichment adds authoritative endpoint UUID and inventory tags. Never accept client-supplied risk or role as authoritative.
+Require schema version, UTC RFC 3339 event time, UUID, category, kind, outcome (success/failure/unknown), code, OS type, source and parser version. `event.category` must be non-empty and include `authentication` or `process`; when the optional `process` object is present the category must include `process`, and unknown categories are rejected. `process` is optional and omitted when absent (schema version remains 1; the extension is additive). Its optional fields are `name` (basename), `executable` (path or first token), `command_line`, `parent_name`, `pid`, `elevated` and `effective_user`; string fields are bounded to 2048 bytes and must not contain placeholders. For Windows require provider, generation and channel-local record ID. Host name and account are endpoint claims. Map TargetUserName/TargetUserSid to user.name/user.id, IpAddress to source.ip and LogonType to a typed source extension. Missing or placeholder values stay absent. Linux maps OpenSSH `Accepted`/`Failed` messages to codes `1001`/`1002`, uses `logon_type: 3` (network), stores the journal cursor as `record_id` with `sentinel.source` `linux.journal`, and keeps the boot ID in the raw journal payload. Linux sudo command messages map to category `["process"]`: code `1003` (success) when the command was accepted/executed and `1004` (failure) when denied or failed, `sentinel.provider` `sudo`, `user.name` the invoking user, `process.name` the executable basename, `process.executable` the first token, `process.command_line` the full command, `process.effective_user` `USER=`, `process.elevated` true when that user is `root` (case-insensitive), `process.pid` from `_PID` when present, and no `source.ip` or `logon_type`. The local spool additionally stores the normalized event JSON in `fact.normalized_json` so evidence detail survives raw-payload expiry. Preserve timestamps separately for occurrence, agent observation when available and server receipt. Enrichment adds authoritative endpoint UUID and inventory tags. Never accept client-supplied risk or role as authoritative.
+
+Optional process event example:
+
+```json
+{
+  "schema_version": 1,
+  "@timestamp": "2026-12-24T11:40:00.000Z",
+  "event": {
+    "id": "c4e8f1b2-7d3a-5e6f-8a9b-0c1d2e3f4a5b",
+    "kind": "event",
+    "category": ["process"],
+    "code": "1003",
+    "outcome": "success"
+  },
+  "host": {"name": "edge-01", "os": {"type": "linux"}},
+  "user": {"name": "andresl"},
+  "process": {
+    "name": "nmap",
+    "executable": "/usr/bin/nmap",
+    "command_line": "/usr/bin/nmap -sS 198.51.100.0/24",
+    "elevated": true,
+    "effective_user": "root",
+    "pid": 3002
+  },
+  "sentinel": {
+    "source": "linux.journal",
+    "provider": "sudo",
+    "record_id": "s=demo-exec;i=8002;b=demo",
+    "source_generation": "exec-demo-1",
+    "parser_version": "1.0.0"
+  }
+}
+```
 
 ## Logical entities
 
@@ -64,9 +97,9 @@ The single-host SQLite file implements a narrower version of the detection entit
 
 | Table | Contents and constraints |
 | --- | --- |
-| `incident` | Rule family, host, account (group key with case-insensitive account match), status, severity, max risk score, revision, created/updated times. Indexed for the rolling 30-minute grouping query. |
-| `alert` | Unique deterministic fingerprint (`rule_id:v version:generation:record_id`), rule/version/family, host/account/source IP, trigger record identity, incident FK, risk score/level, serialized score components, matched count and window bounds. |
-| `alert_evidence` | `(alert_id, generation, record_id, role, occurred_at)` with role `trigger` or `failure`. It stores event identities without a foreign key to `fact`/`raw_event`, so evidence links survive retention expiry. |
+| `incident` | Rule family, host, account (group key with case-insensitive account match), status, severity, max risk score, revision, created/updated times. Indexed for the rolling 30-minute grouping query; families are `authentication` and `execution`. |
+| `alert` | Unique deterministic fingerprint (`rule_id:v version:generation:record_id`), rule/version/family, host/account/source IP, trigger record identity, incident FK, risk score/level, serialized score components, matched count and window bounds. Process alerts (`sensitive_command_execution`) store `source_ip` as an empty string because process events carry no source IP; clients omit it or show `N/D`. |
+| `alert_evidence` | `(alert_id, generation, record_id, role, occurred_at)` with role `trigger` or `failure`. Authentication rules retain burst evidence; `sensitive_command_execution` stores a single `trigger` link with `matched_count = 1` and `window_start = window_end = occurred_at`. It stores event identities without a foreign key to `fact`/`raw_event`, so evidence links survive retention expiry. |
 | `case_entry` | Append-only timeline entry for one incident: time, kind (`alert`, `status`, `note`), actor, optional body, alert link and old/new status values. |
 | `suppression` | Rule ID, optional host/account scope, reason, creator, creation/expiry times and optional revocation time. Kept as history rather than deleted. |
 | `audit` | Existing local audit log extended with `alert_created`, `alert_suppressed`, `suppression_created` and `suppression_revoked` actions. |
