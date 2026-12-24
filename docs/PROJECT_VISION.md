@@ -6,7 +6,7 @@ A small security team should be able to reconstruct activity on an enrolled mach
 
 The Windows pilot starts with Windows 11 x64, a native background service, the Security channel and logon auditing. The central server targets Linux containers, including a Linux VM used by a Windows-based developer. Windows Server and domain-controller coverage need their own audit-policy and volume tests. A Windows host collecting from another Windows host is outside this pilot.
 
-The next platform gate adds one systemd-based Linux distribution and SSH authentication. Later releases add evidence-linked incidents, process and network metadata and opt-in anomaly scoring. A single organization owns its deployment and its keys. Hosted tenancy, high availability and automatic endpoint response would each require a separate design review.
+The next platform gate adds one systemd-based Linux distribution and SSH authentication. Later releases add broader process and network metadata and opt-in anomaly scoring. A single organization owns its deployment and its keys. Hosted tenancy, high availability and automatic endpoint response would each require a separate design review.
 
 ## Portfolio and releases
 
