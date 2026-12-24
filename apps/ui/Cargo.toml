@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "sentinel-ui"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition = "2024"
 license = "MIT"
 description = "Native Rune desktop analyst console for the Sentinel loopback API"

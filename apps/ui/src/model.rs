@@ -342,13 +342,13 @@ mod tests {
         let raw = r#"{
             "source":"linux.journal","generation":"linux-1","last_record_id":21,
             "degraded_reason":null,"open_gaps":0,"raw_bytes":5427,"fact_count":21,
-            "server_time":"2026-12-22T20:05:45.416335256Z","version":"0.1.0-alpha.2",
+            "server_time":"2026-12-22T20:05:45.416335256Z","version":"0.1.0-alpha.3",
             "future_field":true
         }"#;
         let health: Health = decode_str(raw).unwrap();
         assert_eq!(health.source, "linux.journal");
         assert_eq!(health.fact_count, 21);
-        assert_eq!(health.version, "0.1.0-alpha.2");
+        assert_eq!(health.version, "0.1.0-alpha.3");
         assert_eq!(health.last_record_id, Some(21));
     }
 

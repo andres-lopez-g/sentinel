@@ -196,6 +196,17 @@ for expected in "admitted=21" "facts=21" "failed=0" "alerts=1" "incidents=1"; do
 done
 ok "linux demo replay: admitted=21 facts=21 alerts=1 incidents=1"
 
+step "Replaying synthetic sudo execution demo"
+EXEC_REPLAY_OUT="$("$BIN_DIR/sentinel-replay" --exec-demo --database "$TMP_DIR/exec-demo.db" --generation smoke-exec)" ||
+  fail "sentinel-replay --exec-demo failed"
+echo "$EXEC_REPLAY_OUT"
+for expected in "admitted=6" "facts=6" "failed=0" "alerts=2" "incidents=1"; do
+  if ! grep -q -- "$expected" <<<"$EXEC_REPLAY_OUT"; then
+    fail "exec replay output is missing '$expected'"
+  fi
+done
+ok "exec demo replay: admitted=6 facts=6 alerts=2 incidents=1"
+
 # ---------------------------------------------------------------------------
 # 2. Loopback API and explorer against the demo database
 # ---------------------------------------------------------------------------
