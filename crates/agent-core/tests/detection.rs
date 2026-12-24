@@ -9,7 +9,8 @@ use sentinel_agent_core::{
 use sentinel_protocol::model::HostOs;
 use sentinel_protocol::{
     parse_event_xml, EventCategory, EventFields, EventKind, HostFields, LogonType, NormalizedEvent,
-    OsType, Outcome, SentinelFields, SourceFields, UserFields, PARSER_VERSION, SCHEMA_VERSION,
+    OsType, Outcome, ProcessFields, SentinelFields, SourceFields, UserFields, PARSER_VERSION,
+    SCHEMA_VERSION,
 };
 
 struct TempDb {
@@ -1590,4 +1591,442 @@ fn sustained_failure_burst_separate_episodes_after_thirty_minutes_open_new_incid
     let incidents = store.incidents(50).unwrap();
     assert_eq!(incidents.len(), 2);
     assert!(incidents.iter().all(|incident| incident.alert_count == 1));
+}
+
+static NEXT_PROCESS_EVENT: AtomicU64 = AtomicU64::new(1);
+
+fn process_event(
+    record_id: &str,
+    occurred: DateTime<Utc>,
+    host: &str,
+    user: &str,
+    process: Option<ProcessFields>,
+) -> NormalizedEvent {
+    let sequence = NEXT_PROCESS_EVENT.fetch_add(1, Ordering::Relaxed);
+    NormalizedEvent {
+        schema_version: SCHEMA_VERSION,
+        timestamp: occurred,
+        event: EventFields {
+            id: format!("00000000-0000-5000-8000-{sequence:012}")
+                .parse()
+                .unwrap(),
+            kind: EventKind::Event,
+            category: vec![EventCategory::Process],
+            code: "1003".to_string(),
+            outcome: Outcome::Success,
+        },
+        host: HostFields {
+            name: host.to_string(),
+            os: HostOs {
+                os_type: OsType::Linux,
+            },
+        },
+        user: UserFields {
+            name: Some(user.to_string()),
+            id: None,
+        },
+        source: SourceFields::default(),
+        process,
+        sentinel: SentinelFields {
+            source: "linux.journal".to_string(),
+            provider: "sudo".to_string(),
+            record_id: record_id.to_string(),
+            source_generation: "linux-1".to_string(),
+            parser_version: PARSER_VERSION.to_string(),
+        },
+    }
+}
+
+fn process_fields(
+    name: Option<&str>,
+    executable: Option<&str>,
+    elevated: Option<bool>,
+    effective_user: Option<&str>,
+) -> ProcessFields {
+    ProcessFields {
+        name: name.map(str::to_string),
+        executable: executable.map(str::to_string),
+        command_line: None,
+        parent_name: None,
+        pid: Some(2000),
+        elevated,
+        effective_user: effective_user.map(str::to_string),
+    }
+}
+
+fn sensitive_fields(name: &str) -> ProcessFields {
+    process_fields(
+        Some(name),
+        Some(&format!("/usr/bin/{name}")),
+        Some(true),
+        Some("root"),
+    )
+}
+
+fn admit_process(store: &mut Store, event: &NormalizedEvent, received: DateTime<Utc>) -> Admission {
+    let raw = serde_json::json!({
+        "__CURSOR": event.sentinel.record_id,
+        "SYSLOG_IDENTIFIER": "sudo",
+    })
+    .to_string();
+    store.admit(event, &raw, received).unwrap()
+}
+
+#[test]
+fn sensitive_elevated_command_creates_high_incident_and_is_idempotent() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let occurred = at("2026-12-22T12:00:00Z");
+    let received = occurred + Duration::seconds(1);
+    let event = process_event(
+        "s=demo-exec;i=8002;b=demo",
+        occurred,
+        "edge-01",
+        "andresl",
+        Some(sensitive_fields("nmap")),
+    );
+
+    assert_eq!(
+        admit_process(&mut store, &event, received),
+        Admission::Inserted
+    );
+
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 1);
+    let alert = &alerts[0];
+    assert_eq!(alert.rule_id, "sensitive_command_execution");
+    assert_eq!(alert.rule_version, "1.0.0");
+    assert_eq!(alert.rule_family, "execution");
+    assert_eq!(
+        alert.fingerprint,
+        "sensitive_command_execution:v1.0.0:linux-1:s=demo-exec;i=8002;b=demo"
+    );
+    assert_eq!(alert.host, "edge-01");
+    assert_eq!(alert.account, "andresl");
+    assert_eq!(alert.source_ip, "");
+    assert_eq!(alert.trigger_record_id, "s=demo-exec;i=8002;b=demo");
+    assert_eq!(alert.matched_count, 1);
+    assert_eq!(alert.risk_score, 65);
+    assert_eq!(alert.risk_level, RiskLevel::High);
+    assert_eq!(alert.score.base_rule_impact, 50);
+    assert_eq!(alert.score.corroboration, 15);
+    assert_eq!(alert.score.asset_criticality, 0);
+    assert_eq!(alert.score.total, 65);
+    assert_eq!(alert.window_start, occurred);
+    assert_eq!(alert.window_end, occurred);
+    assert_eq!(alert.created_at, received);
+
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 1);
+    let incident = &incidents[0];
+    assert_eq!(incident.host, "edge-01");
+    assert_eq!(incident.account, "andresl");
+    assert_eq!(incident.rule_family, "execution");
+    assert_eq!(incident.severity, RiskLevel::High);
+    assert_eq!(incident.risk_score, 65);
+    assert_eq!(incident.alert_count, 1);
+
+    let detail = store.incident_detail(incident.id).unwrap().unwrap();
+    assert_eq!(detail.alerts.len(), 1);
+    assert_eq!(detail.alerts[0].evidence.len(), 1);
+    let evidence = &detail.alerts[0].evidence[0];
+    assert_eq!(evidence.role, "trigger");
+    assert_eq!(evidence.record_id, "s=demo-exec;i=8002;b=demo");
+    assert_eq!(evidence.occurred_at, occurred);
+    assert_eq!(detail.timeline.len(), 1);
+    assert_eq!(detail.timeline[0].kind, "alert");
+    assert_eq!(
+        detail.timeline[0].body.as_deref(),
+        Some("sensitive_command_execution v1.0.0 · score 65 (high)")
+    );
+
+    // Re-admitting the same record is a duplicate and creates nothing new.
+    assert_eq!(
+        admit_process(&mut store, &event, received),
+        Admission::Duplicate
+    );
+    assert_eq!(store.alerts(None, 50).unwrap().len(), 1);
+    assert_eq!(store.incidents(50).unwrap().len(), 1);
+    let detail = store.incident_detail(incident.id).unwrap().unwrap();
+    assert_eq!(detail.alerts[0].evidence.len(), 1);
+    assert_eq!(detail.timeline.len(), 1);
+}
+
+#[test]
+fn sensitive_command_uses_executable_fallback_for_process_name() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let occurred = at("2026-12-22T12:00:00Z");
+    let event = process_event(
+        "fallback-exec",
+        occurred,
+        "edge-01",
+        "andresl",
+        Some(process_fields(
+            None,
+            Some("C:\\Tools\\NMAP.EXE"),
+            Some(true),
+            Some("root"),
+        )),
+    );
+    admit_process(&mut store, &event, occurred + Duration::seconds(1));
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].rule_id, "sensitive_command_execution");
+    assert_eq!(alerts[0].risk_score, 65);
+    assert_eq!(alerts[0].risk_level, RiskLevel::High);
+}
+
+#[test]
+fn sensitive_unelevated_command_scores_medium() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let occurred = at("2026-12-22T12:00:00Z");
+    let event = process_event(
+        "plain-exec",
+        occurred,
+        "edge-01",
+        "andresl",
+        Some(process_fields(
+            Some("crontab"),
+            Some("/usr/bin/crontab"),
+            Some(false),
+            Some("andresl"),
+        )),
+    );
+    admit_process(&mut store, &event, occurred + Duration::seconds(1));
+
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 1);
+    let alert = &alerts[0];
+    assert_eq!(alert.risk_score, 50);
+    assert_eq!(alert.risk_level, RiskLevel::Medium);
+    assert_eq!(alert.score.base_rule_impact, 50);
+    assert_eq!(alert.score.corroboration, 0);
+    assert_eq!(alert.score.total, 50);
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].severity, RiskLevel::Medium);
+    assert_eq!(incidents[0].risk_score, 50);
+}
+
+#[test]
+fn benign_and_failed_processes_do_not_alert() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let base = at("2026-12-22T12:00:00Z");
+    for (index, name) in ["systemctl", "id", "apt", "ls"].iter().enumerate() {
+        let occurred = base + Duration::seconds(index as i64);
+        let event = process_event(
+            &format!("benign-{index}"),
+            occurred,
+            "edge-01",
+            "andresl",
+            Some(sensitive_fields(name)),
+        );
+        admit_process(&mut store, &event, occurred + Duration::seconds(1));
+    }
+
+    let mut failed = process_event(
+        "sudo-failure",
+        base + Duration::seconds(20),
+        "edge-01",
+        "andresl",
+        Some(sensitive_fields("nmap")),
+    );
+    failed.event.code = "1004".to_string();
+    failed.event.outcome = Outcome::Failure;
+    admit_process(&mut store, &failed, base + Duration::seconds(21));
+
+    assert!(store.alerts(None, 50).unwrap().is_empty());
+    assert!(store.incidents(50).unwrap().is_empty());
+}
+
+#[test]
+fn sensitive_commands_group_by_host_account_and_window() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let base = at("2026-12-22T12:00:00Z");
+
+    // Two sensitive commands for the same host/account inside 30 minutes share
+    // one execution incident with two alerts at the elevated risk score.
+    for (index, name) in ["nmap", "crontab"].iter().enumerate() {
+        let occurred = base + Duration::minutes(index as i64 * 10);
+        let event = process_event(
+            &format!("group-{index}"),
+            occurred,
+            "edge-01",
+            "andresl",
+            Some(sensitive_fields(name)),
+        );
+        admit_process(&mut store, &event, occurred + Duration::seconds(1));
+    }
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].alert_count, 2);
+    assert_eq!(incidents[0].risk_score, 65);
+    assert_eq!(incidents[0].severity, RiskLevel::High);
+
+    // A different account opens its own incident.
+    let alice_time = base + Duration::minutes(5);
+    let alice = process_event(
+        "alice-exec",
+        alice_time,
+        "edge-01",
+        "alice",
+        Some(sensitive_fields("curl")),
+    );
+    admit_process(&mut store, &alice, alice_time + Duration::seconds(1));
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 2);
+    assert!(incidents.iter().any(|item| item.account == "alice"));
+
+    // More than 30 minutes after the previous andresl alert opens a new one.
+    let later = base + Duration::minutes(60);
+    let late_event = process_event(
+        "late-exec",
+        later,
+        "edge-01",
+        "andresl",
+        Some(sensitive_fields("nmap")),
+    );
+    admit_process(&mut store, &late_event, later + Duration::seconds(1));
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 4);
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 3);
+    let andresl_incidents: Vec<_> = incidents
+        .iter()
+        .filter(|item| item.account == "andresl")
+        .collect();
+    assert_eq!(andresl_incidents.len(), 2);
+    assert!(andresl_incidents.iter().any(|item| item.alert_count == 2));
+    assert!(andresl_incidents.iter().any(|item| item.alert_count == 1));
+}
+
+#[test]
+fn sensitive_command_suppression_is_scoped_and_expires() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let base = at("2026-12-22T12:00:00Z");
+    let suppression = store
+        .create_suppression(
+            NewSuppression {
+                rule_id: "sensitive_command_execution".to_string(),
+                host: Some("edge-01".to_string()),
+                account: Some("andresl".to_string()),
+                reason: "mantenimiento".to_string(),
+                created_by: "analista".to_string(),
+                expires_at: base + Duration::hours(1),
+            },
+            base,
+        )
+        .unwrap();
+    let audit_before = store.audit_count().unwrap();
+
+    let suppressed = process_event(
+        "suppressed-exec",
+        base + Duration::minutes(1),
+        "edge-01",
+        "andresl",
+        Some(sensitive_fields("nmap")),
+    );
+    admit_process(&mut store, &suppressed, base + Duration::minutes(1));
+    assert!(store.alerts(None, 50).unwrap().is_empty());
+    assert!(store.incidents(50).unwrap().is_empty());
+    assert_eq!(store.audit_count().unwrap(), audit_before + 1);
+
+    // A different host is outside the suppression scope.
+    let other_host = process_event(
+        "other-host-exec",
+        base + Duration::minutes(2),
+        "edge-02",
+        "andresl",
+        Some(sensitive_fields("nmap")),
+    );
+    admit_process(&mut store, &other_host, base + Duration::minutes(2));
+    assert_eq!(store.alerts(None, 50).unwrap().len(), 1);
+
+    // Revoking the suppression lets the matching scope alert again.
+    store
+        .revoke_suppression(suppression.id, base + Duration::minutes(3))
+        .unwrap();
+    let revoked = process_event(
+        "after-revoke-exec",
+        base + Duration::minutes(4),
+        "edge-01",
+        "andresl",
+        Some(sensitive_fields("crontab")),
+    );
+    admit_process(&mut store, &revoked, base + Duration::minutes(4));
+    assert_eq!(store.alerts(None, 50).unwrap().len(), 2);
+
+    // An expired suppression no longer blocks alerts.
+    store
+        .create_suppression(
+            NewSuppression {
+                rule_id: "sensitive_command_execution".to_string(),
+                host: Some("edge-01".to_string()),
+                account: Some("andresl".to_string()),
+                reason: "ventana corta".to_string(),
+                created_by: "analista".to_string(),
+                expires_at: base + Duration::minutes(5),
+            },
+            base + Duration::minutes(4),
+        )
+        .unwrap();
+    let expired = process_event(
+        "after-expiry-exec",
+        base + Duration::minutes(6),
+        "edge-01",
+        "andresl",
+        Some(sensitive_fields("passwd")),
+    );
+    admit_process(&mut store, &expired, base + Duration::minutes(6));
+    assert_eq!(store.alerts(None, 50).unwrap().len(), 3);
+}
+
+#[test]
+fn process_events_without_required_fields_are_ignored() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let base = at("2026-12-22T12:00:00Z");
+
+    let mut no_process = process_event("no-process", base, "edge-01", "andresl", None);
+    no_process.event.category = vec![EventCategory::Process];
+    let no_name = process_event(
+        "no-name",
+        base + Duration::seconds(1),
+        "edge-01",
+        "andresl",
+        Some(process_fields(None, None, Some(true), Some("root"))),
+    );
+    let mut no_account = process_event(
+        "no-account",
+        base + Duration::seconds(2),
+        "edge-01",
+        "andresl",
+        Some(sensitive_fields("nmap")),
+    );
+    no_account.user.name = Some("  ".to_string());
+    let empty_host = process_event(
+        "empty-host",
+        base + Duration::seconds(3),
+        "  ",
+        "andresl",
+        Some(sensitive_fields("nmap")),
+    );
+
+    for (index, event) in [no_process, no_name, no_account, empty_host]
+        .iter()
+        .enumerate()
+    {
+        admit_process(
+            &mut store,
+            event,
+            base + Duration::seconds(index as i64 + 10),
+        );
+    }
+    assert!(store.alerts(None, 50).unwrap().is_empty());
+    assert!(store.incidents(50).unwrap().is_empty());
 }
