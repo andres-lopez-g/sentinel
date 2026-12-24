@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use crate::health::{assess_journal_health, JournalHealth, JournalHealthThresholds};
 use crate::parser::LinuxParseError;
-use crate::SSH_IDENTIFIERS;
+use crate::JOURNAL_IDENTIFIERS;
 
 #[derive(Debug, Error)]
 pub enum SourceError {
@@ -86,7 +86,7 @@ impl JournalSource {
     pub fn with_command(command: PathBuf, bookmark: Option<&str>) -> Result<Self, SourceError> {
         let mut source = Self {
             command,
-            identifiers: SSH_IDENTIFIERS
+            identifiers: JOURNAL_IDENTIFIERS
                 .iter()
                 .map(|value| value.to_string())
                 .collect(),
@@ -240,6 +240,25 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].cursor(), "c1");
         assert_eq!(entries[1].identifier.as_deref(), Some("sshd-session"));
+    }
+
+    #[test]
+    fn base_args_query_every_journal_identifier() {
+        let source = JournalSource {
+            command: PathBuf::from("journalctl"),
+            identifiers: crate::JOURNAL_IDENTIFIERS
+                .iter()
+                .map(|value| value.to_string())
+                .collect(),
+            cursor: None,
+            batch_size: 200,
+        };
+        let args = source.base_args();
+        let identifiers = args
+            .iter()
+            .filter_map(|arg| arg.strip_prefix("--identifier="))
+            .collect::<Vec<_>>();
+        assert_eq!(identifiers, vec!["sshd", "sshd-session", "sudo"]);
     }
 
     #[test]
