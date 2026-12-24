@@ -105,18 +105,20 @@ usage: sentinel-ui [OPTIONS] [RUNE TOOLING FLAGS]
   and update time; selecting an incident loads `GET /api/v1/incidents/{id}`. The detail pane shows
   grouped alerts with rule/version, risk score components (`base_rule_impact`, corroboration, asset
   criticality, total), evidence links (clicking one switches to Events and loads that event's
-  detail), the append-only timeline, and a note composer. Status transition buttons follow the API
+  detail), the append-only timeline, and a note composer. Each alert's metadata line shows family,
+  host/account, source IP only when non-empty (process alerts omit it), `1 coincidencia` / `N
+  coincidencias`, and the window bounds. Status transition buttons follow the API
   state machine (`open -> investigating -> resolved -> closed`; reopen from `resolved`/`closed`
   requires a reason). Notes and transitions send `expected_revision`; a `409` conflict is shown
   inline and reloads the incident so the next action uses the current revision; `401` returns to
   the token gate.
-- **Events:** filters for codes `1001`/`1002`/`4624`/`4625` (checkboxes), outcome
+- **Events:** filters for codes `1001`/`1002`/`1003`/`1004`/`4624`/`4625` (checkboxes), outcome
   (`success`/`failure`), account, source IP, generation and page limit; **Aplicar filtros**,
   **Limpiar** and cursor pagination via **Cargar más** when `next_cursor` is present. Selecting an
   event loads `GET /api/v1/events/{generation}/{record_id}` and renders the summary, pretty-printed
-  `normalized` JSON, and raw journal/XML payload while retained; `raw_expired: true` shows an
-  explicit retention notice instead of stale raw evidence. API `400`/network errors are shown
-  inline.
+  `normalized` JSON (including optional `process` fields), and raw journal/XML payload while
+  retained; `raw_expired: true` shows an explicit retention notice instead of stale raw evidence.
+  API `400`/network errors are shown inline.
 - **Suppressions:** list active/expired/revoked suppressions with scope, reason, author and
   timestamps; create a time-boxed suppression from rule (loaded from `/api/v1/rules`), optional
   host/account, required reason, optional `created_by` and `expires_at` in RFC 3339 UTC (validated
@@ -237,6 +239,7 @@ Example live run against a synthetic Linux demo database:
 ```bash
 cargo build -p sentinel-agent --bin sentinel-replay -p sentinel-api
 target/debug/sentinel-replay --database /tmp/sentinel-ui-live.db --linux-demo
+# or seed sudo process telemetry with --exec-demo
 target/debug/sentinel-api --database /tmp/sentinel-ui-live.db \
   --bind 127.0.0.1:8787 --token-file /tmp/sentinel-ui-live.db.token &
 SENTINEL_TEST_API_URL=http://127.0.0.1:8787 \
