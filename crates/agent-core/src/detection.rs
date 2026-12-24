@@ -8,11 +8,13 @@
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, OptionalExtension, Transaction};
 use sentinel_detection::{
-    alert_fingerprint, match_auth_burst_then_success, match_auth_failure_burst, score_auth_burst,
-    score_auth_failure_burst, AuthFailureBurstMatch, LogonObservation, RiskBreakdown, RiskLevel,
-    RuleDefinition, BURST_WINDOW_MINUTES, FAILURE_BURST_WINDOW_MINUTES, FOLLOWUP_WINDOW_MINUTES,
+    alert_fingerprint, match_auth_burst_then_success, match_auth_failure_burst,
+    match_sensitive_execution, score_auth_burst, score_auth_failure_burst,
+    score_sensitive_execution, sensitive_alert_fingerprint, AuthFailureBurstMatch,
+    LogonObservation, ProcessObservation, RiskBreakdown, RiskLevel, RuleDefinition,
+    BURST_WINDOW_MINUTES, FAILURE_BURST_WINDOW_MINUTES, FOLLOWUP_WINDOW_MINUTES,
 };
-use sentinel_protocol::{NormalizedEvent, Outcome};
+use sentinel_protocol::{EventCategory, NormalizedEvent, Outcome};
 use serde::{Deserialize, Serialize};
 
 use crate::error::StoreError;
@@ -157,16 +159,20 @@ pub struct Suppression {
     pub active: bool,
 }
 
-/// Evaluate newly admitted events. Success logons trigger a match; failure
-/// logons re-evaluate later successes in their window for out-of-order
-/// arrival, evaluate the sustained failure-burst rule for the new failure, and
+/// Evaluate newly admitted events. Successful process executions are matched
+/// against the sensitive-command list before the logon path because process
+/// events carry no source IP. Success logons trigger a match; failure logons
+/// re-evaluate later successes in their window for out-of-order arrival,
+/// evaluate the sustained failure-burst rule for the new failure, and
 /// re-evaluate later failure triggers within five minutes for out-of-order
-/// arrival. Windows `4624`/`4625` and Linux SSH `1001`/`1002` share both rules.
+/// arrival. Windows `4624`/`4625` and Linux SSH `1001`/`1002` share both
+/// authentication rules.
 pub(crate) fn evaluate_event(
     transaction: &Transaction<'_>,
     event: &NormalizedEvent,
     received_at: DateTime<Utc>,
 ) -> Result<(), StoreError> {
+    evaluate_sensitive_execution(transaction, event, received_at)?;
     let Some(observation) = observation_from_event(event) else {
         return Ok(());
     };
@@ -193,6 +199,146 @@ pub(crate) fn evaluate_event(
         }
         _ => Ok(()),
     }
+}
+
+/// Basename of a path using both Unix and Windows separators, trimmed.
+fn executable_basename(value: &str) -> &str {
+    value.trim().rsplit(['/', '\\']).next().unwrap_or("").trim()
+}
+
+/// Evaluate a successful process execution against the sensitive-command rule.
+/// Logons and events without a usable host, account or process name are
+/// ignored. Process events have no source IP, which is allowed by this rule.
+fn evaluate_sensitive_execution(
+    transaction: &Transaction<'_>,
+    event: &NormalizedEvent,
+    received_at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    if !event.event.category.contains(&EventCategory::Process)
+        || event.event.outcome != Outcome::Success
+    {
+        return Ok(());
+    }
+    let Some(process) = event.process.as_ref() else {
+        return Ok(());
+    };
+    let host = event.host.name.trim();
+    let Some(account) = event.user.name.as_deref().map(str::trim) else {
+        return Ok(());
+    };
+    if host.is_empty() || account.is_empty() {
+        return Ok(());
+    }
+    let process_name = process
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            process
+                .executable
+                .as_deref()
+                .map(executable_basename)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        });
+    let Some(process_name) = process_name else {
+        return Ok(());
+    };
+    let observation = ProcessObservation {
+        generation: event.sentinel.source_generation.clone(),
+        record_id: event.sentinel.record_id.clone(),
+        host: host.to_string(),
+        account: account.to_string(),
+        process_name,
+        source_ip: event.source.ip.map(|ip| ip.to_string()),
+        effective_user: process.effective_user.clone(),
+        elevated: process.elevated,
+        occurred_at: event.timestamp,
+    };
+    let Some(matched) = match_sensitive_execution(&observation) else {
+        return Ok(());
+    };
+    let fingerprint = sensitive_alert_fingerprint(&matched.rule, &matched.observation);
+    if existing_alert_id(transaction, &fingerprint)?.is_some() {
+        return Ok(());
+    }
+    if is_suppressed(
+        transaction,
+        matched.rule.id,
+        &matched.observation.host,
+        &matched.observation.account,
+        received_at,
+    )? {
+        if !suppression_audit_exists(transaction, &fingerprint)? {
+            audit(transaction, received_at, "alert_suppressed", &fingerprint)?;
+        }
+        return Ok(());
+    }
+
+    let score = score_sensitive_execution(matched.elevated, 0);
+    let incident_id = group_or_create_incident(
+        transaction,
+        &matched.rule,
+        &matched.observation.host,
+        &matched.observation.account,
+        score,
+        received_at,
+    )?;
+    // Process events carry no source IP; the alert schema stores an empty
+    // string for absent IPs instead of a placeholder.
+    let source_ip = matched.observation.source_ip.clone().unwrap_or_default();
+    transaction.execute(
+        "INSERT INTO alert (
+            fingerprint, rule_id, rule_version, rule_family, host, account,
+            source_ip, trigger_generation, trigger_record_id, incident_id,
+            risk_score, risk_level, score_json, matched_count,
+            window_start, window_end, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        params![
+            fingerprint,
+            matched.rule.id,
+            matched.rule.version,
+            matched.rule.family,
+            matched.observation.host,
+            matched.observation.account,
+            source_ip,
+            matched.observation.generation,
+            matched.observation.record_id,
+            incident_id,
+            score.total,
+            risk_level_name(score.level),
+            serde_json::to_string(&score)?,
+            1_i64,
+            format_time(matched.observation.occurred_at),
+            format_time(matched.observation.occurred_at),
+            format_time(received_at),
+        ],
+    )?;
+    let alert_id = transaction.last_insert_rowid();
+    insert_evidence(
+        transaction,
+        alert_id,
+        &matched.observation.generation,
+        &matched.observation.record_id,
+        "trigger",
+        matched.observation.occurred_at,
+    )?;
+    let body = format!(
+        "{} v{} · score {} ({})",
+        matched.rule.id,
+        matched.rule.version,
+        score.total,
+        risk_level_name(score.level)
+    );
+    transaction.execute(
+        "INSERT INTO case_entry (incident_id, at, kind, actor, body, alert_id)
+         VALUES (?1, ?2, 'alert', 'system', ?3, ?4)",
+        params![incident_id, format_time(received_at), body, alert_id],
+    )?;
+    audit(transaction, received_at, "alert_created", &fingerprint)?;
+    Ok(())
 }
 
 fn observation_from_event(event: &NormalizedEvent) -> Option<LogonObservation> {
@@ -650,22 +796,41 @@ fn sync_evidence(
     Ok(())
 }
 
+fn insert_evidence(
+    transaction: &Transaction<'_>,
+    alert_id: i64,
+    generation: &str,
+    record_id: &str,
+    role: &str,
+    occurred_at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    transaction.execute(
+        "INSERT OR IGNORE INTO alert_evidence (alert_id, generation, record_id, role, occurred_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            alert_id,
+            generation,
+            record_id,
+            role,
+            format_time(occurred_at),
+        ],
+    )?;
+    Ok(())
+}
+
 fn insert_trigger_evidence(
     transaction: &Transaction<'_>,
     alert_id: i64,
     success: &LogonObservation,
 ) -> Result<(), StoreError> {
-    transaction.execute(
-        "INSERT OR IGNORE INTO alert_evidence (alert_id, generation, record_id, role, occurred_at)
-         VALUES (?1, ?2, ?3, 'trigger', ?4)",
-        params![
-            alert_id,
-            success.generation,
-            success.record_id,
-            format_time(success.occurred_at),
-        ],
-    )?;
-    Ok(())
+    insert_evidence(
+        transaction,
+        alert_id,
+        &success.generation,
+        &success.record_id,
+        "trigger",
+        success.occurred_at,
+    )
 }
 
 fn insert_failure_evidence(
@@ -673,17 +838,14 @@ fn insert_failure_evidence(
     alert_id: i64,
     failure: &LogonObservation,
 ) -> Result<(), StoreError> {
-    transaction.execute(
-        "INSERT OR IGNORE INTO alert_evidence (alert_id, generation, record_id, role, occurred_at)
-         VALUES (?1, ?2, ?3, 'failure', ?4)",
-        params![
-            alert_id,
-            failure.generation,
-            failure.record_id,
-            format_time(failure.occurred_at),
-        ],
-    )?;
-    Ok(())
+    insert_evidence(
+        transaction,
+        alert_id,
+        &failure.generation,
+        &failure.record_id,
+        "failure",
+        failure.occurred_at,
+    )
 }
 
 fn is_suppressed(

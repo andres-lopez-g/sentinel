@@ -40,6 +40,17 @@ pub const AUTH_FAILURE_BURST: RuleDefinition = RuleDefinition {
     base_impact: 50,
 };
 
+/// Successful execution of a command from the sensitive-command list
+/// (network reconnaissance, data transfer or identity alteration).
+pub const SENSITIVE_COMMAND_EXECUTION: RuleDefinition = RuleDefinition {
+    id: "sensitive_command_execution",
+    family: "execution",
+    version: "1.0.0",
+    title: "Ejecución sensible",
+    description: "Ejecución exitosa de un comando de la lista de comandos sensibles (reconocimiento de red, transferencia de datos o alteración de identidades).",
+    base_impact: 50,
+};
+
 /// Tuning parameters of the authentication rules.
 pub const FAILURE_THRESHOLD: usize = 5;
 pub const BURST_WINDOW_MINUTES: i64 = 5;
@@ -53,9 +64,24 @@ pub const FAILURE_BURST_WINDOW_MINUTES: i64 = 5;
 /// Corroboration component awarded when the burst window is complete.
 pub const AUTH_FAILURE_BURST_CORROBORATION: u8 = 15;
 
+/// Corroboration component awarded when the sensitive command ran elevated.
+pub const SENSITIVE_COMMAND_CORROBORATION: u8 = 15;
+
+/// Canonical lowercase names of commands whose successful execution is
+/// considered sensitive.
+pub const SENSITIVE_COMMANDS: [&str; 20] = [
+    "nmap", "masscan", "nc", "ncat", "netcat", "socat", "tcpdump", "tshark", "curl", "wget",
+    "visudo", "passwd", "chpasswd", "usermod", "useradd", "userdel", "groupadd", "groupdel",
+    "gpasswd", "crontab",
+];
+
 /// Static catalog of rules implemented by the current release.
-pub fn catalog() -> [RuleDefinition; 2] {
-    [AUTH_BURST_THEN_SUCCESS, AUTH_FAILURE_BURST]
+pub fn catalog() -> [RuleDefinition; 3] {
+    [
+        AUTH_BURST_THEN_SUCCESS,
+        AUTH_FAILURE_BURST,
+        SENSITIVE_COMMAND_EXECUTION,
+    ]
 }
 
 /// Minimal typed facts the authentication rule needs about one logon record.
@@ -232,11 +258,108 @@ pub fn match_auth_failure_burst(
     })
 }
 
+/// Minimal typed facts the sensitive-command rule needs about one process
+/// execution record.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ProcessObservation {
+    pub generation: String,
+    pub record_id: String,
+    pub host: String,
+    pub account: String,
+    pub process_name: String,
+    pub source_ip: Option<String>,
+    pub effective_user: Option<String>,
+    pub elevated: Option<bool>,
+    pub occurred_at: DateTime<Utc>,
+}
+
+impl ProcessObservation {
+    /// Stable identity used in alert fingerprints and evidence links.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.generation, self.record_id)
+    }
+}
+
+/// Match of one successful sensitive command execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SensitiveExecutionMatch {
+    pub rule: RuleDefinition,
+    pub observation: ProcessObservation,
+    pub command: &'static str,
+    pub elevated: bool,
+}
+
+fn command_basename(value: &str) -> &str {
+    let trimmed = value.trim();
+    trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).trim()
+}
+
+/// Normalize a process name to its lowercase basename without a `.exe`
+/// suffix so paths from Windows and Linux compare consistently.
+pub fn normalize_command_name(name: &str) -> String {
+    let basename = command_basename(name);
+    let lowercase = basename.to_ascii_lowercase();
+    lowercase
+        .strip_suffix(".exe")
+        .unwrap_or(&lowercase)
+        .to_string()
+}
+
+/// Whether a process name matches one of the sensitive commands after
+/// normalization (basename, ASCII lowercase, optional `.exe` suffix).
+pub fn is_sensitive_command(name: &str) -> bool {
+    let normalized = normalize_command_name(name);
+    SENSITIVE_COMMANDS
+        .iter()
+        .any(|command| *command == normalized)
+}
+
+/// Match a successful process execution against the sensitive-command list.
+/// Missing host, account or process name never match.
+pub fn match_sensitive_execution(
+    observation: &ProcessObservation,
+) -> Option<SensitiveExecutionMatch> {
+    if observation.host.trim().is_empty()
+        || observation.account.trim().is_empty()
+        || observation.process_name.trim().is_empty()
+    {
+        return None;
+    }
+    let normalized = normalize_command_name(&observation.process_name);
+    let command = SENSITIVE_COMMANDS
+        .iter()
+        .find(|candidate| **candidate == normalized)?;
+    let elevated = observation.elevated == Some(true)
+        || observation
+            .effective_user
+            .as_deref()
+            .is_some_and(|user| user.trim().eq_ignore_ascii_case("root"));
+    Some(SensitiveExecutionMatch {
+        rule: SENSITIVE_COMMAND_EXECUTION,
+        observation: observation.clone(),
+        command,
+        elevated,
+    })
+}
+
+fn fingerprint_for(rule: &RuleDefinition, key: &str) -> String {
+    format!("{}:v{}:{}", rule.id, rule.version, key)
+}
+
 /// Alert fingerprint includes the rule version and the triggering record:
 /// the successful logon for the chain rule, or the most recent failure for the
 /// sustained failure-burst rule.
 pub fn alert_fingerprint(rule: &RuleDefinition, success: &LogonObservation) -> String {
-    format!("{}:v{}:{}", rule.id, rule.version, success.key())
+    fingerprint_for(rule, &success.key())
+}
+
+/// Alert fingerprint for a sensitive-command execution: rule ID, rule
+/// version, generation and triggering record.
+pub fn sensitive_alert_fingerprint(
+    rule: &RuleDefinition,
+    observation: &ProcessObservation,
+) -> String {
+    fingerprint_for(rule, &observation.key())
 }
 
 /// Severity band derived from the 0-100 risk score.
@@ -301,6 +424,20 @@ pub fn score_auth_failure_burst(asset_criticality: u8) -> RiskBreakdown {
     RiskBreakdown::compute(
         AUTH_FAILURE_BURST.base_impact,
         AUTH_FAILURE_BURST_CORROBORATION,
+        asset_criticality,
+    )
+}
+
+/// Score a sensitive command execution. Elevated executions receive the
+/// corroboration component.
+pub fn score_sensitive_execution(elevated: bool, asset_criticality: u8) -> RiskBreakdown {
+    RiskBreakdown::compute(
+        SENSITIVE_COMMAND_EXECUTION.base_impact,
+        if elevated {
+            SENSITIVE_COMMAND_CORROBORATION
+        } else {
+            0
+        },
         asset_criticality,
     )
 }
@@ -653,9 +790,10 @@ mod tests {
         assert_eq!(AUTH_FAILURE_BURST.base_impact, 50);
 
         let rules = catalog();
-        assert_eq!(rules.len(), 2);
+        assert_eq!(rules.len(), 3);
         assert_eq!(rules[0].id, "auth_failure_burst_then_success");
         assert_eq!(rules[1].id, "auth_failure_burst");
+        assert_eq!(rules[2].id, "sensitive_command_execution");
     }
 
     #[test]
@@ -670,5 +808,183 @@ mod tests {
         assert_eq!(boosted.total, 85);
         assert_eq!(boosted.level, RiskLevel::Critical);
         assert_eq!(score_auth_failure_burst(60).total, 100);
+    }
+
+    fn process(record_id: &str, name: &str) -> ProcessObservation {
+        ProcessObservation {
+            generation: "demo-1".to_string(),
+            record_id: record_id.to_string(),
+            host: "edge-01".to_string(),
+            account: "andresl".to_string(),
+            process_name: name.to_string(),
+            source_ip: None,
+            effective_user: Some("root".to_string()),
+            elevated: Some(true),
+            occurred_at: at("2026-12-22T12:00:00Z"),
+        }
+    }
+
+    #[test]
+    fn sensitive_command_matches_exact_and_case_insensitive_names() {
+        assert!(is_sensitive_command("nmap"));
+        assert!(is_sensitive_command("NMAP"));
+        assert!(is_sensitive_command("  Nmap  "));
+        let matched = match_sensitive_execution(&process("1", "NMAP")).unwrap();
+        assert_eq!(matched.rule, SENSITIVE_COMMAND_EXECUTION);
+        assert_eq!(matched.command, "nmap");
+        assert_eq!(matched.observation.record_id, "1");
+    }
+
+    #[test]
+    fn sensitive_command_handles_unix_and_windows_paths_and_exe_suffix() {
+        assert!(is_sensitive_command("/usr/bin/nmap"));
+        assert!(is_sensitive_command("C:\\Tools\\Nmap.EXE"));
+        assert!(is_sensitive_command("\\\\server\\share\\curl.exe"));
+        assert_eq!(
+            match_sensitive_execution(&process("2", "/usr/bin/tshark"))
+                .unwrap()
+                .command,
+            "tshark"
+        );
+        assert_eq!(
+            match_sensitive_execution(&process("3", "C:\\bin\\WGET.EXE"))
+                .unwrap()
+                .command,
+            "wget"
+        );
+        assert_eq!(normalize_command_name(" /usr/bin/CURL.EXE "), "curl");
+    }
+
+    #[test]
+    fn every_listed_command_matches_and_benign_commands_do_not() {
+        for command in SENSITIVE_COMMANDS {
+            let matched = match_sensitive_execution(&process("10", command))
+                .unwrap_or_else(|| panic!("{command} should match"));
+            assert_eq!(matched.command, command);
+        }
+        for benign in ["systemctl", "id", "ls", "apt", "sudo", "", "  "] {
+            assert!(!is_sensitive_command(benign), "{benign} should not match");
+            assert!(match_sensitive_execution(&process("11", benign)).is_none());
+        }
+    }
+
+    #[test]
+    fn sensitive_command_requires_host_account_and_process_name() {
+        for mutate in [
+            |item: &mut ProcessObservation| item.host = "  ".to_string(),
+            |item: &mut ProcessObservation| item.account = "".to_string(),
+            |item: &mut ProcessObservation| item.process_name = " ".to_string(),
+            |item: &mut ProcessObservation| item.process_name = "/usr/bin/".to_string(),
+        ] {
+            let mut item = process("20", "nmap");
+            mutate(&mut item);
+            assert!(match_sensitive_execution(&item).is_none());
+        }
+    }
+
+    #[test]
+    fn sensitive_command_elevation_uses_bool_or_root_effective_user() {
+        let mut boolean = process("30", "nmap");
+        boolean.effective_user = Some("andresl".to_string());
+        boolean.elevated = Some(true);
+        assert!(match_sensitive_execution(&boolean).unwrap().elevated);
+
+        let mut root_user = process("31", "nmap");
+        root_user.elevated = None;
+        root_user.effective_user = Some(" ROOT ".to_string());
+        assert!(match_sensitive_execution(&root_user).unwrap().elevated);
+
+        let mut not_elevated = process("32", "nmap");
+        not_elevated.elevated = Some(false);
+        not_elevated.effective_user = Some("andresl".to_string());
+        assert!(!match_sensitive_execution(&not_elevated).unwrap().elevated);
+
+        let mut missing = process("33", "nmap");
+        missing.elevated = None;
+        missing.effective_user = None;
+        assert!(!match_sensitive_execution(&missing).unwrap().elevated);
+    }
+
+    #[test]
+    fn sensitive_command_scores_elevated_and_plain_executions() {
+        let elevated = score_sensitive_execution(true, 0);
+        assert_eq!(elevated.base_rule_impact, 50);
+        assert_eq!(elevated.corroboration, 15);
+        assert_eq!(elevated.asset_criticality, 0);
+        assert_eq!(elevated.total, 65);
+        assert_eq!(elevated.level, RiskLevel::High);
+
+        let plain = score_sensitive_execution(false, 0);
+        assert_eq!(plain.base_rule_impact, 50);
+        assert_eq!(plain.corroboration, 0);
+        assert_eq!(plain.total, 50);
+        assert_eq!(plain.level, RiskLevel::Medium);
+
+        let boosted = score_sensitive_execution(false, 20);
+        assert_eq!(boosted.total, 70);
+        assert_eq!(boosted.level, RiskLevel::High);
+        assert_eq!(score_sensitive_execution(true, 60).total, 100);
+        assert_eq!(
+            score_sensitive_execution(true, 60).level,
+            RiskLevel::Critical
+        );
+    }
+
+    #[test]
+    fn sensitive_fingerprint_includes_rule_version_generation_and_record() {
+        let item = process("record-1", "nmap");
+        let fingerprint = sensitive_alert_fingerprint(&SENSITIVE_COMMAND_EXECUTION, &item);
+        assert_eq!(
+            fingerprint,
+            "sensitive_command_execution:v1.0.0:demo-1:record-1"
+        );
+        let mut versioned = SENSITIVE_COMMAND_EXECUTION;
+        versioned.version = "1.1.0";
+        assert_ne!(fingerprint, sensitive_alert_fingerprint(&versioned, &item));
+        let mut other_record = item.clone();
+        other_record.record_id = "record-2".to_string();
+        assert_ne!(
+            fingerprint,
+            sensitive_alert_fingerprint(&SENSITIVE_COMMAND_EXECUTION, &other_record)
+        );
+        let mut other_generation = item.clone();
+        other_generation.generation = "demo-2".to_string();
+        assert_ne!(
+            fingerprint,
+            sensitive_alert_fingerprint(&SENSITIVE_COMMAND_EXECUTION, &other_generation)
+        );
+        assert_eq!(
+            sensitive_alert_fingerprint(&SENSITIVE_COMMAND_EXECUTION, &item),
+            alert_fingerprint(
+                &SENSITIVE_COMMAND_EXECUTION,
+                &LogonObservation {
+                    generation: "demo-1".to_string(),
+                    record_id: "record-1".to_string(),
+                    host: "edge-01".to_string(),
+                    account: "andresl".to_string(),
+                    source_ip: String::new(),
+                    occurred_at: item.occurred_at,
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn catalog_has_three_rules_with_expected_metadata() {
+        let rules = catalog();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0], AUTH_BURST_THEN_SUCCESS);
+        assert_eq!(rules[1], AUTH_FAILURE_BURST);
+        assert_eq!(rules[2], SENSITIVE_COMMAND_EXECUTION);
+        assert_eq!(
+            SENSITIVE_COMMAND_EXECUTION.id,
+            "sensitive_command_execution"
+        );
+        assert_eq!(SENSITIVE_COMMAND_EXECUTION.family, "execution");
+        assert_eq!(SENSITIVE_COMMAND_EXECUTION.version, "1.0.0");
+        assert_eq!(SENSITIVE_COMMAND_EXECUTION.title, "Ejecución sensible");
+        assert_eq!(SENSITIVE_COMMAND_EXECUTION.base_impact, 50);
+        assert_eq!(SENSITIVE_COMMANDS.len(), 20);
+        assert_eq!(SENSITIVE_COMMAND_CORROBORATION, 15);
     }
 }
