@@ -24,6 +24,8 @@ pub struct NormalizedEvent {
     pub user: UserFields,
     #[serde(default)]
     pub source: SourceFields,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<ProcessFields>,
     pub sentinel: SentinelFields,
 }
 
@@ -61,6 +63,7 @@ pub enum EventKind {
 #[serde(rename_all = "snake_case")]
 pub enum EventCategory {
     Authentication,
+    Process,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +163,25 @@ impl std::fmt::Display for LogonType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.name())
     }
+}
+
+/// Process execution details attached to a process event.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_user: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

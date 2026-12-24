@@ -32,7 +32,7 @@ pub enum ValidationError {
     NilEventId,
     #[error("event code must be numeric")]
     NonNumericCode,
-    #[error("event category must include authentication")]
+    #[error("event category must include authentication or process")]
     MissingCategory,
     #[error("too many categories")]
     TooManyCategories,

@@ -191,6 +191,7 @@ pub fn parse_event_xml(xml: &str, source_generation: &str) -> Result<NormalizedE
             id: user_id,
         },
         source: SourceFields { ip, logon_type },
+        process: None,
         sentinel: SentinelFields {
             source: WINDOWS_SECURITY_SOURCE.to_string(),
             provider,
