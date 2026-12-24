@@ -1,6 +1,6 @@
 [package]
 name = "sentinel-api"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 description = "Loopback query API and analyst explorer for Sentinel"
 license.workspace = true
 edition.workspace = true

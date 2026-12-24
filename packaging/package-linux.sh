@@ -34,7 +34,7 @@ Example:
   cargo build --release --locked -p sentinel-agent --bins
   cargo build --release --locked -p sentinel-api
   CARGO_TARGET_DIR="$PWD/target" cargo build --release --locked --manifest-path apps/ui/Cargo.toml
-  packaging/package-linux.sh --ref-name v0.1.0-alpha.2
+  packaging/package-linux.sh --ref-name v0.1.0-alpha.3
   (cd dist && sha256sum -c SHA256SUMS)
 EOF
 }

@@ -1,6 +1,6 @@
 [package]
 name = "sentinel-detection"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 description = "Pure, versioned detection rules, matching and risk scoring for Sentinel"
 license.workspace = true
 edition.workspace = true
