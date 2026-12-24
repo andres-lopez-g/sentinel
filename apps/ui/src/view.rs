@@ -1424,6 +1424,28 @@ fn transition_buttons(incident: &Incident, busy: bool, p: &Palette) -> Vec<El> {
     buttons
 }
 
+/// Builds the compact alert metadata line, omitting the source IP when absent.
+fn alert_meta_line(alert: &AlertDetail) -> String {
+    let a = &alert.alert;
+    let mut parts = vec![format!("{} · {} / {}", a.rule_family, a.host, a.account)];
+    let source_ip = a.source_ip.trim();
+    if !source_ip.is_empty() {
+        parts.push(format!("IP {source_ip}"));
+    }
+    let unit = if a.matched_count == 1 {
+        "coincidencia"
+    } else {
+        "coincidencias"
+    };
+    parts.push(format!("{} {unit}", a.matched_count));
+    parts.push(format!(
+        "ventana {} — {}",
+        format_utc_short(&a.window_start),
+        format_utc_short(&a.window_end)
+    ));
+    parts.join(" · ")
+}
+
 fn alert_card(alert: &AlertDetail, p: &Palette) -> El {
     let a = &alert.alert;
     let (sev_color, sev_soft) = p.severity_colors(&a.risk_level);
@@ -1505,20 +1527,11 @@ fn alert_card(alert: &AlertDetail, p: &Palette) -> El {
                 )),
         )
         .child(
-            text(format!(
-                "{} · {} / {} desde {} · {} fallos coincidentes · ventana {} — {}",
-                a.rule_family,
-                a.host,
-                a.account,
-                a.source_ip,
-                a.matched_count,
-                format_utc_short(&a.window_start),
-                format_utc_short(&a.window_end)
-            ))
-            .font(SMALL)
-            .color(p.text_secondary)
-            .w_full()
-            .wrap(),
+            text(alert_meta_line(alert))
+                .font(SMALL)
+                .color(p.text_secondary)
+                .w_full()
+                .wrap(),
         )
         .child(
             row()
@@ -2606,4 +2619,34 @@ fn suppression_row(item: &Suppression, busy: bool, p: &Palette) -> El {
                 .w_full()
                 .wrap(),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alert_metadata_includes_source_ip_when_present() {
+        let alert = crate::demo::incident_detail().alerts.remove(0);
+        assert_eq!(
+            alert_meta_line(&alert),
+            "authentication · edge-01 / j.doe · IP 203.0.113.45 · 5 coincidencias · ventana 12-22 19:07:39Z — 12-22 19:16:39Z"
+        );
+    }
+
+    #[test]
+    fn alert_metadata_omits_empty_source_ip_for_single_event_alerts() {
+        let mut alert = crate::demo::incident_detail().alerts.remove(0);
+        alert.alert.source_ip.clear();
+        alert.alert.matched_count = 1;
+        assert_eq!(
+            alert_meta_line(&alert),
+            "authentication · edge-01 / j.doe · 1 coincidencia · ventana 12-22 19:07:39Z — 12-22 19:16:39Z"
+        );
+        alert.alert.source_ip = "   ".into();
+        assert_eq!(
+            alert_meta_line(&alert),
+            "authentication · edge-01 / j.doe · 1 coincidencia · ventana 12-22 19:07:39Z — 12-22 19:16:39Z"
+        );
+    }
 }

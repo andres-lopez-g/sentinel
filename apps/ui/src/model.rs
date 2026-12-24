@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Event codes offered as filter chips in the UI.
-pub const CODE_FILTERS: [(&str, &str); 4] = [
+pub const CODE_FILTERS: [(&str, &str); 6] = [
     ("1001", "SSH éxito"),
     ("1002", "SSH fallo"),
+    ("1003", "sudo comando"),
+    ("1004", "sudo denegado"),
     ("4624", "Inicio sesión"),
     ("4625", "Fallo inicio"),
 ];
@@ -298,6 +300,17 @@ pub fn decode_items<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_filters_include_sudo_execution_codes() {
+        assert_eq!(CODE_FILTERS.len(), 6);
+        assert!(CODE_FILTERS.contains(&("1001", "SSH éxito")));
+        assert!(CODE_FILTERS.contains(&("1002", "SSH fallo")));
+        assert!(CODE_FILTERS.contains(&("1003", "sudo comando")));
+        assert!(CODE_FILTERS.contains(&("1004", "sudo denegado")));
+        assert!(CODE_FILTERS.contains(&("4624", "Inicio sesión")));
+        assert!(CODE_FILTERS.contains(&("4625", "Fallo inicio")));
+    }
 
     #[test]
     fn event_query_encodes_filters_and_skips_empty_fields() {

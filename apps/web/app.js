@@ -532,7 +532,8 @@
         const button = document.createElement("button");
         button.type = "button";
         button.className = "evidence-link";
-        const role = evidence.role === "trigger" ? "Disparador" : "Fallo";
+        const roleLabels = { trigger: "Disparador", failure: "Fallo" };
+        const role = roleLabels[evidence.role] || "Evidencia";
         button.textContent = `${role}: ${fmtUtc(evidence.occurred_at)} (${evidence.generation}/${evidence.record_id})`;
         button.setAttribute("aria-label", `Abrir evidencia ${role.toLowerCase()} del registro ${evidence.record_id}`);
         button.addEventListener("click", () => {
@@ -636,8 +637,9 @@
 
   function describeFilters() {
     const parts = [];
+    const codeInputs = document.querySelectorAll('input[name="code"]');
     const codes = [...document.querySelectorAll('input[name="code"]:checked')].map((input) => input.value);
-    if (codes.length !== 4) parts.push(`códigos ${codes.length ? codes.join(", ") : "ninguno"}`);
+    if (codes.length !== codeInputs.length) parts.push(`códigos ${codes.length ? codes.join(", ") : "ninguno"}`);
     if (els.outcome.value) {
       const labels = { success: "éxito", failure: "fallo", unknown: "desconocido" };
       parts.push(`resultado ${labels[els.outcome.value] || els.outcome.value}`);

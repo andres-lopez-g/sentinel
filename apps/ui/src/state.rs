@@ -138,7 +138,7 @@ pub struct State {
     pub action_error: Option<String>,
     pub action_notice: Option<String>,
     pub action_busy: bool,
-    pub code_filters: [bool; 4],
+    pub code_filters: [bool; CODE_FILTERS.len()],
     pub outcome_filter: OutcomeFilter,
     pub account_filter: TextEdit,
     pub source_ip_filter: TextEdit,
@@ -202,7 +202,7 @@ fn empty_state() -> State {
         action_error: None,
         action_notice: None,
         action_busy: false,
-        code_filters: [false; 4],
+        code_filters: [false; CODE_FILTERS.len()],
         outcome_filter: OutcomeFilter::All,
         account_filter: TextEdit::default(),
         source_ip_filter: TextEdit::default(),
@@ -609,7 +609,7 @@ impl State {
     }
 
     pub fn clear_filters(&mut self) {
-        self.code_filters = [false; 4];
+        self.code_filters = [false; CODE_FILTERS.len()];
         self.outcome_filter = OutcomeFilter::All;
         self.account_filter.replace_text("");
         self.source_ip_filter.replace_text("");
@@ -1097,7 +1097,7 @@ impl State {
         self.action_error = None;
         self.action_notice = None;
         self.action_busy = false;
-        self.code_filters = [false; 4];
+        self.code_filters = [false; CODE_FILTERS.len()];
         self.outcome_filter = OutcomeFilter::All;
         self.account_filter.replace_text("");
         self.source_ip_filter.replace_text("");

@@ -1,6 +1,7 @@
 //! Headless Runtime tests for the Sentinel Rune console (no display or network).
 
 use rune::{Env, Runtime};
+use sentinel_ui::model::CODE_FILTERS;
 use sentinel_ui::state::{
     LaunchConfig, OutcomeFilter, Screen, State, Tab, scene_dashboard, scene_token,
 };
@@ -36,6 +37,8 @@ fn every_scene_renders_with_unique_keys() {
         }
         if *name == "events" {
             assert!(rt.find("filter-code-1002").is_some());
+            assert!(rt.find("filter-code-1003").is_some());
+            assert!(rt.find("filter-code-1004").is_some());
             assert!(rt.find("event-row-linux-1-16").is_some());
         }
         if *name == "event-detail" {
@@ -95,7 +98,9 @@ fn event_filters_toggle_and_apply_in_demo_mode() {
     assert_eq!(rt.state.events.len(), 21);
 
     rt.click("filter-code-1002");
-    assert_eq!(rt.state.code_filters, [false, true, false, false]);
+    let mut expected_filters = [false; CODE_FILTERS.len()];
+    expected_filters[1] = true;
+    assert_eq!(rt.state.code_filters, expected_filters);
     rt.click("apply-filters");
     assert_eq!(rt.state.events.len(), 5);
     assert!(rt.state.events.iter().all(|event| event.code == "1002"));
@@ -124,7 +129,7 @@ fn event_filters_toggle_and_apply_in_demo_mode() {
     rt.click("clear-filters");
     assert_eq!(rt.state.events.len(), 21);
     assert_eq!(rt.state.outcome_filter, OutcomeFilter::All);
-    assert_eq!(rt.state.code_filters, [false; 4]);
+    assert_eq!(rt.state.code_filters, [false; CODE_FILTERS.len()]);
 
     // Invalid limit is reported instead of being silently accepted.
     rt.state.limit_filter.replace_text("999");
