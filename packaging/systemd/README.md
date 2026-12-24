@@ -2,7 +2,7 @@
 
 This directory contains hardened systemd units for the Linux local profile:
 
-- `sentinel-agent.service` — runs the journal collector (`journalctl` over OpenSSH `sshd`/`sshd-session` messages) as the unprivileged `sentinel` user.
+- `sentinel-agent.service` — runs the journal collector (`journalctl` over OpenSSH `sshd`/`sshd-session` authentication and `sudo` command audit messages) as the unprivileged `sentinel` user.
 - `sentinel-api.service` — serves the loopback-only HTTP API and embedded analyst explorer on `127.0.0.1:8787`.
 
 The release tarball also contains the native Rune desktop console `sentinel-ui` (Linux alpha). It is a desktop app, not a service, so there is **no systemd unit for it**; `install.sh` installs the binary into `${PREFIX}/bin` when present in the source binaries directory.
@@ -116,7 +116,7 @@ journalctl -u sentinel-agent -f
 journalctl -u sentinel-api -f
 
 # Check the collector can read the journal as the service user
-sudo -u sentinel journalctl --no-pager -o json -n 1 --identifier=sshd --identifier=sshd-session
+sudo -u sentinel journalctl --no-pager -o json -n 1 --identifier=sshd --identifier=sshd-session --identifier=sudo
 
 # Check the API is loopback-only and reachable
 ss -ltnp | grep 8787
