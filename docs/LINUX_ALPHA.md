@@ -1,6 +1,6 @@
-# Linux alpha (`0.1.0-alpha.2`)
+# Linux alpha (`0.1.0-alpha.3`)
 
-This page defines the functional scope, prerequisites, verification evidence, security rules and known limits of the Linux single-host alpha. It builds on the local-only model in [LOCAL_PROFILE.md](LOCAL_PROFILE.md): one machine, one SQLite spool, one loopback interface and no central server. The release line is `0.1.0-alpha.2`; `/api/v1/health` reports the crate version compiled into the API binary (`0.1.0-alpha.2`).
+This page defines the functional scope, prerequisites, verification evidence, security rules and known limits of the Linux single-host alpha. It builds on the local-only model in [LOCAL_PROFILE.md](LOCAL_PROFILE.md): one machine, one SQLite spool, one loopback interface and no central server. The release line is `0.1.0-alpha.3`; `/api/v1/health` reports the crate version compiled into the API binary (`0.1.0-alpha.3`).
 
 ## Scope
 
@@ -182,7 +182,38 @@ backup=/tmp/sentinel-alpha-smoke.wfsvEY/backup.db facts=21 incidents=1 raw_bytes
 SMOKE OK
 ```
 
-The default smoke validates the replay output, API bearer enforcement (`401` without a token), token file mode `0600`, health (`source=linux.journal`, `fact_count=21`), event filters (`5` failures / `1` success for `j.doe`), the single critical incident for `edge-01`/`j.doe`, six evidence links with one `trigger` and five `failure` roles, explorer HTML and security headers, online backup output plus SQLite `PRAGMA integrity_check` and fact/alert/incident counts, benchmark JSON counts, and an agent `--once` run with a fake `journalctl` producing six facts (`1002` ×5, `1001` ×1), one alert, one incident, bookmark `c6`, no open gaps, and healthy global journal probes.
+The default smoke validates both replay outputs (including the `--exec-demo` sudo dataset producing `admitted=6 facts=6 alerts=2 incidents=1`), API bearer enforcement (`401` without a token), token file mode `0600`, health (`source=linux.journal`, `fact_count=21`), event filters (`5` failures / `1` success for `j.doe`), the single critical incident for `edge-01`/`j.doe`, six evidence links with one `trigger` and five `failure` roles, explorer HTML and security headers, online backup output plus SQLite `PRAGMA integrity_check` and fact/alert/incident counts, benchmark JSON counts, and an agent `--once` run with a fake `journalctl` producing six facts (`1002` ×5, `1001` ×1), one alert, one incident, bookmark `c6`, no open gaps, and healthy global journal probes.
+
+### Verification increment for `0.1.0-alpha.3` (2026-12-24)
+
+The `0.1.0-alpha.3` increment was verified on the same CachyOS host with release binaries built in
+`CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-release-a3-target` using
+`cargo build --release --locked -p sentinel-agent --bins -p sentinel-api`. Root workspace checks
+used `/home/andresl/.cache/sentinel-targets/detection`; Rune checks used
+`/home/andresl/.cache/opencode-sentinel-ui-target`.
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace --all-targets` | Pass (workspace unit, contract and integration tests, including 24 detection tests, 30 Linux-source tests, 8 Linux-agent tests and the `--exec-demo` replay tests) |
+| `python3 tools/check_docs.py`; `bash -n scripts/linux-alpha-smoke.sh`; `node --check apps/web/app.js` | Pass (23 documents) |
+| `cargo fmt/clippy/test --manifest-path apps/ui/Cargo.toml` | Pass (19 unit tests, 5 UI tests, 1 liquid-glass compositor test; live API test skipped without its env vars) |
+| `scripts/linux-alpha-smoke.sh` (default, fake `journalctl`) | `SMOKE OK`, including the new `--exec-demo` replay step |
+| `scripts/linux-alpha-smoke.sh --live-journal` (real journald + `logger -t sshd`) | `SMOKE OK` |
+| Live sudo journal check with release `sentinel-agent` | Pass: `sudo -n true` produced one admitted `1004` failure process event (`process.name=true`, `executable=/usr/bin/true`, `effective_user=root`, `elevated=true`) on the real host, with no alert |
+
+Real output of the new deterministic replay step:
+
+```text
+==> Replaying synthetic sudo execution demo
+generation=smoke-exec admitted=6 duplicates=0 conflicts=0 failed=0 facts=6 open_gaps=0 alerts=2 incidents=1
+[ok] exec demo replay: admitted=6 facts=6 alerts=2 incidents=1
+```
+
+The live sudo check started `sentinel-agent` continuously against the real journal with health
+checks disabled (`--min-coverage-hours 0 --max-silence-hours 0`), ran a non-interactive
+`sudo -n true`, waited for admission and stopped the agent with `SIGTERM`; SQLite contained one
+`1004` event with the process fields above and `agent` stderr was empty. The successful `1003`
+sudo path is covered by the parser/replay/agent tests and the deterministic `--exec-demo` smoke.
 
 ### Real output: live journal smoke
 
@@ -233,7 +264,7 @@ The live run confirmed that `logger -t sshd` writes `SYSLOG_IDENTIFIER=sshd` to 
 
 ### Native Rune UI verification
 
-`apps/ui` is a separate Cargo workspace (`sentinel-ui 0.1.0-alpha.2`) pinned to Rune revision
+`apps/ui` is a separate Cargo workspace (`sentinel-ui 0.1.0-alpha.3`) pinned to Rune revision
 `7f40006c050642790dcbb3131b7b3709561e350b`. The following was executed on the same Linux host
 using `CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-rune-ui-app-target` for the UI workspace and
 `CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-rune-ui-target` for the root binaries:
@@ -244,7 +275,7 @@ cargo clippy --manifest-path apps/ui/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path apps/ui/Cargo.toml
 
 # CLI without opening a window or reading the token
-target/debug/sentinel-ui --version   # sentinel-ui 0.1.0-alpha.2
+target/debug/sentinel-ui --version   # sentinel-ui 0.1.0-alpha.3
 target/debug/sentinel-ui --list-scenes
 for scene in dashboard incident events event-detail suppressions degraded token connection-error; do
   target/debug/sentinel-ui --snap "/tmp/opencode/rune-ui-shots/${scene}-1440.png" --scene "$scene" --size 1440x900
@@ -270,6 +301,7 @@ synthetic database was cleaned up after the test and no suppression was left act
 
 - The default agent check uses a fake `journalctl` wrapper; it validates the binary, SQLite admission, bookmark, detection and health-probe path deterministically, not journald itself. The `--live-journal` run closes the gap for real journald writes and reads on this host.
 - The live run injects OpenSSH-format messages with `logger -t sshd` from an unprivileged account because `sshd` is installed but inactive on this machine and no root was assumed. It does not exercise a running `sshd` daemon, real SSH sessions, `sshd-session` from the real binary, or real `sshd` service restart.
+- The live sudo journal check exercises a real sudo denial (`1004`); a successful elevated sudo command (`1003`) on a real sudoers-authorized host was not executed interactively. The `1003` parser, normalization, alerting and replay path are covered by unit and integration tests and the deterministic `--exec-demo` smoke.
 - The live smoke runs the agent with `--min-coverage-hours 0 --max-silence-hours 0` to avoid coupling the live assertion to this host's journal history; coverage/silence gaps are covered by unit/integration tests and by the deterministic fake-journal health probes, not by a live journal retention or silence transition.
 - Live journald rotation, vacuum and stale-cursor recovery against a real rotated journal were not exercised; the stale-cursor path is covered by `apps/agent/tests/linux_agent.rs`.
 - The native Rune console was verified headlessly (`Runtime`, offscreen GPU compositor frames, `--snap`, `--tree`) and through its HTTP client against a real `sentinel-api`; its visible Wayland/X11 window was not interactively inspected in a desktop session during this run, and no macOS/Windows build was attempted. It uses Rune's pinned git dependencies (`rune`, `rune-fx`, `rune-gpu`), so building it requires fetching that revision from GitHub (or a configured mirror) the first time, and the liquid-glass compositor needs a Vulkan adapter with storage buffers (software Mesa Vulkan works).

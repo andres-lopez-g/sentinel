@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This is an early pre-release: interfaces, storage and operational guidance may
 change before `0.1.0`.
 
+## [0.1.0-alpha.3] - 2026-12-24
+
+### Added
+
+- **Linux sudo process telemetry**: the systemd journal collector now queries
+  `sudo` alongside `sshd`/`sshd-session` and normalizes sudo command audit
+  messages into `process` events. Executed commands are code `1003` (success)
+  and denied/failed attempts are code `1004` (failure); PAM/session messages
+  are ignored. The v1 event model gains an optional `process` object (`name`,
+  `executable`, `command_line`, `parent_name`, `pid`, `elevated`,
+  `effective_user`) and `EventCategory::Process`; existing events without a
+  process remain unchanged. See [Linux collector](docs/LINUX_COLLECTOR.md) and
+  [Data model](docs/DATA_MODEL.md).
+- **Sensitive-command detection rule**: `sensitive_command_execution` v1.0.0
+  (family `execution`, base impact 50) matches successful process events whose
+  normalized executable basename is one of 20 compiled sensitive commands
+  (`nmap`, `masscan`, `nc`, `ncat`, `netcat`, `socat`, `tcpdump`, `tshark`,
+  `curl`, `wget`, `visudo`, `passwd`, `chpasswd`, `usermod`, `useradd`,
+  `userdel`, `groupadd`, `groupdel`, `gpasswd`, `crontab`). Elevated executions
+  add 15 corroboration for a score of 65 (high); non-elevated executions score
+  50 (medium). Alerts use one `trigger` evidence link, group into `execution`
+  incidents by host/account within 30 minutes, honour host/account suppressions
+  and stay idempotent by fingerprint. See [Detection rules](docs/DETECTION_RULES.md).
+- **Execution replay demo**: `sentinel-replay --exec-demo` generates six
+  synthetic sudo journal entries (five `1003`, one `1004`) and produces two
+  sensitive-command alerts grouped into one high `execution` incident for
+  `edge-01`/`andresl` (`admitted=6 facts=6 alerts=2 incidents=1`).
+- **UI execution filters**: the embedded web explorer and native Rune console
+  now offer event code filters `1003 sudo comando` and `1004 sudo denegado`.
+  Web evidence role labels distinguish `Disparador`, `Fallo` and generic
+  `Evidencia`; the Rune alert metadata omits an empty source IP and uses
+  singular/plural match counts.
+
+### Changed
+
+- Linux alpha scope and documentation now cover sudo process telemetry and the
+  third rule; the binary/package version in examples and `/api/v1/health` is
+  `0.1.0-alpha.3`. Journal health queries remain unfiltered by identifier.
+- The local spool continues to store process alerts with an empty `source_ip`
+  string (no IP exists on process events) and `matched_count = 1`, while
+  preserving the existing alert/incident/evidence schema.
+
+### Limitations
+
+- The sensitive-command list is compiled into the binary; there is no runtime
+  rule editor, role profile, allowlist or argument/destination inspection.
+- Process telemetry currently comes only from Linux sudo journal command
+  messages. Auditd/eBPF, native Windows 4688, protected/elevation-file rules and
+  process-network chains remain future work; Windows remains experimental and
+  unverified in a clean VM.
+- Process alerts have no source IP and store `source_ip: ""`; the UIs omit it or
+  render `N/D`. See [Linux alpha](docs/LINUX_ALPHA.md) for the full alpha
+  verification limits.
+
 ## [0.1.0-alpha.2] - 2026-12-22
 
 ### Changed
