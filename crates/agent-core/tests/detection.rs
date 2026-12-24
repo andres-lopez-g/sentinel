@@ -893,6 +893,7 @@ fn linux_event(
             ip: Some(ip.parse().unwrap()),
             logon_type: Some(LogonType::NETWORK),
         },
+        process: None,
         sentinel: SentinelFields {
             source: "linux.journal".to_string(),
             provider: "sshd".to_string(),

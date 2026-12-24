@@ -14,11 +14,15 @@ pub use health::{
 };
 pub use journal::{parse_entries, JournalEntry, JournalSource, SourceError};
 pub use parser::{
-    normalize_journal_entry, parse_ssh_message, SshAuth, FAILURE_CODE, LINUX_JOURNAL_SOURCE,
-    LINUX_NAMESPACE, SUCCESS_CODE,
+    normalize_journal_entry, parse_ssh_message, parse_sudo_message, SshAuth, SudoCommand,
+    COMMAND_FAILURE_CODE, COMMAND_SUCCESS_CODE, FAILURE_CODE, LINUX_JOURNAL_SOURCE,
+    LINUX_NAMESPACE, SUCCESS_CODE, SUDO_IDENTIFIER,
 };
 
 /// Identifiers queried by the local collector.
+pub const JOURNAL_IDENTIFIERS: [&str; 3] = ["sshd", "sshd-session", "sudo"];
+
+/// SSH identifiers queried by the local collector.
 pub const SSH_IDENTIFIERS: [&str; 2] = ["sshd", "sshd-session"];
 
 pub use parser::LinuxParseError;

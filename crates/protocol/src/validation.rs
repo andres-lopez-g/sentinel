@@ -26,11 +26,15 @@ pub fn validate(event: &NormalizedEvent) -> Result<(), ValidationError> {
         return Err(ValidationError::NonNumericCode);
     }
     if event.event.category.is_empty()
-        || !event
+        || !(event
             .event
             .category
             .contains(&EventCategory::Authentication)
+            || event.event.category.contains(&EventCategory::Process))
     {
+        return Err(ValidationError::MissingCategory);
+    }
+    if event.process.is_some() && !event.event.category.contains(&EventCategory::Process) {
         return Err(ValidationError::MissingCategory);
     }
     if event.event.category.len() > Limit::MaxCategories as usize {
@@ -46,6 +50,13 @@ pub fn validate(event: &NormalizedEvent) -> Result<(), ValidationError> {
     }
     if let Some(id) = &event.user.id {
         bounded("user.id", id)?;
+    }
+    if let Some(process) = &event.process {
+        validate_optional_string("process.name", process.name.as_deref())?;
+        validate_optional_string("process.executable", process.executable.as_deref())?;
+        validate_optional_string("process.command_line", process.command_line.as_deref())?;
+        validate_optional_string("process.parent_name", process.parent_name.as_deref())?;
+        validate_optional_string("process.effective_user", process.effective_user.as_deref())?;
     }
 
     required("sentinel.source", &event.sentinel.source)?;
@@ -83,6 +94,19 @@ fn bounded(field: &'static str, value: &str) -> Result<(), ValidationError> {
     } else {
         Ok(())
     }
+}
+
+fn validate_optional_string(
+    field: &'static str,
+    value: Option<&str>,
+) -> Result<(), ValidationError> {
+    if let Some(value) = value {
+        bounded(field, value)?;
+        if clean_optional(Some(value)).is_none() {
+            return Err(ValidationError::Placeholder { field });
+        }
+    }
+    Ok(())
 }
 
 /// Windows uses `-` for absent optional fields; these must stay absent rather

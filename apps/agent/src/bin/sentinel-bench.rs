@@ -299,6 +299,7 @@ impl SyntheticGenerator {
                 ip: Some(ip.parse().expect("synthetic IP is valid")),
                 logon_type: Some(logon_type),
             },
+            process: None,
             sentinel: SentinelFields {
                 source: source_name.to_string(),
                 provider: provider.to_string(),

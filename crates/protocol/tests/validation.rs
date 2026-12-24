@@ -1,5 +1,5 @@
 use sentinel_protocol::validation::{clean_optional, validate, Limit};
-use sentinel_protocol::{parse_event_xml, ParseError, ValidationError};
+use sentinel_protocol::{parse_event_xml, ParseError, ProcessFields, ValidationError};
 
 fn event() -> sentinel_protocol::NormalizedEvent {
     let xml = std::fs::read_to_string(format!(
@@ -80,4 +80,61 @@ fn validation_errors_reach_the_parser_as_a_wrapped_error() {
         parse_event_xml(&changed, "lab-1").unwrap_err(),
         ParseError::Validation(ValidationError::TooLong { .. })
     ));
+}
+
+#[test]
+fn process_category_events_validate_and_process_limits_hold() {
+    let mut process_event = event();
+    process_event.event.category = vec![
+        sentinel_protocol::EventCategory::Process,
+        sentinel_protocol::EventCategory::Authentication,
+    ];
+    process_event.process = Some(ProcessFields {
+        name: Some("systemctl".to_string()),
+        executable: Some("/usr/bin/systemctl".to_string()),
+        command_line: Some("/usr/bin/systemctl restart nginx".to_string()),
+        parent_name: None,
+        pid: Some(123),
+        elevated: Some(true),
+        effective_user: Some("root".to_string()),
+    });
+    assert_eq!(validate(&process_event), Ok(()));
+
+    let mut process_only = process_event.clone();
+    process_only.event.category = vec![sentinel_protocol::EventCategory::Process];
+    assert_eq!(validate(&process_only), Ok(()));
+
+    let mut unknown_category = process_event.clone();
+    unknown_category.event.category = vec![sentinel_protocol::EventCategory::Authentication];
+    assert_eq!(
+        validate(&unknown_category),
+        Err(ValidationError::MissingCategory)
+    );
+
+    let mut long_command = process_event.clone();
+    long_command.process.as_mut().unwrap().command_line =
+        Some("a".repeat(Limit::MaxStringBytes as usize + 1));
+    assert_eq!(
+        validate(&long_command),
+        Err(ValidationError::TooLong {
+            field: "process.command_line",
+            limit: Limit::MaxStringBytes as usize
+        })
+    );
+
+    let mut placeholder = process_event.clone();
+    placeholder.process.as_mut().unwrap().name = Some("-".to_string());
+    assert_eq!(
+        validate(&placeholder),
+        Err(ValidationError::Placeholder {
+            field: "process.name"
+        })
+    );
+
+    let mut empty_category = process_event;
+    empty_category.event.category.clear();
+    assert_eq!(
+        validate(&empty_category),
+        Err(ValidationError::MissingCategory)
+    );
 }
