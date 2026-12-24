@@ -3,6 +3,7 @@
 //! Usage:
 //!   sentinel-replay --database sentinel.db --demo
 //!   sentinel-replay --database sentinel.db --linux-demo
+//!   sentinel-replay --database sentinel.db --exec-demo
 //!   sentinel-replay --database sentinel.db --generation lab-1 event1.xml event2.xml
 
 use std::env;
@@ -22,13 +23,15 @@ const LOGON_FAILURE_TEMPLATE: &str =
     include_str!("../../../../crates/protocol/tests/fixtures/4625.xml");
 
 const USAGE: &str = "\
-usage: sentinel-replay --database FILE [--generation NAME] --demo | --linux-demo | FILE.xml... [--help] [--version]
+usage: sentinel-replay --database FILE [--generation NAME] --demo | --linux-demo | --exec-demo | FILE.xml... [--help] [--version]
 
 --database defaults to sentinel.db.
 --demo generates a fresh synthetic Windows dataset (successful/failed logons
 and a failed-burst-then-success sequence) covering the last few hours.
 --linux-demo generates an equivalent synthetic dataset of OpenSSH journal
 records normalized through the Linux source parser.
+--exec-demo generates a synthetic sudo journal dataset with benign and
+sensitive command executions normalized through the Linux source parser.
 -h, --help     print this help to stdout and exit
 -V, --version  print version to stdout and exit";
 
@@ -38,6 +41,7 @@ struct Options {
     generation: String,
     demo: bool,
     linux_demo: bool,
+    exec_demo: bool,
     files: Vec<PathBuf>,
 }
 
@@ -53,6 +57,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String>
     let mut generation: Option<String> = None;
     let mut demo = false;
     let mut linux_demo = false;
+    let mut exec_demo = false;
     let mut files = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -66,18 +71,26 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String>
             }
             "--demo" => demo = true,
             "--linux-demo" => linux_demo = true,
+            "--exec-demo" => exec_demo = true,
             "--help" | "-h" => return Ok(Parsed::Help),
             "--version" | "-V" => return Ok(Parsed::Version),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             path => files.push(PathBuf::from(path)),
         }
     }
-    let modes = usize::from(demo) + usize::from(linux_demo) + usize::from(!files.is_empty());
+    let modes = usize::from(demo)
+        + usize::from(linux_demo)
+        + usize::from(exec_demo)
+        + usize::from(!files.is_empty());
     if modes == 0 {
-        return Err("provide --demo, --linux-demo or one or more XML files".to_string());
+        return Err(
+            "provide --demo, --linux-demo, --exec-demo or one or more XML files".to_string(),
+        );
     }
     if modes > 1 {
-        return Err("choose only one of --demo, --linux-demo or XML files".to_string());
+        return Err(
+            "choose only one of --demo, --linux-demo, --exec-demo or XML files".to_string(),
+        );
     }
     let generation =
         generation.unwrap_or_else(|| format!("demo-{}", Utc::now().timestamp_millis()));
@@ -86,6 +99,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, String>
         generation,
         demo,
         linux_demo,
+        exec_demo,
         files,
     }))
 }
@@ -374,6 +388,77 @@ fn linux_demo_entries(now: DateTime<Utc>, generation: &str) -> Vec<(JournalEntry
         .collect()
 }
 
+struct ExecDemoEvent {
+    offset_minutes: i64,
+    user: &'static str,
+    message: &'static str,
+}
+
+/// Deterministic sudo journal script relative to `now`. Mixes benign commands,
+/// one failed privileged attempt and two sensitive elevated executions for the
+/// same host/account so they group into one execution incident.
+fn exec_demo_script() -> Vec<ExecDemoEvent> {
+    vec![
+        ExecDemoEvent {
+            offset_minutes: 44,
+            user: "andresl",
+            message: "andresl : TTY=pts/0 ; PWD=/home/andresl ; USER=root ; COMMAND=/usr/bin/systemctl restart nginx",
+        },
+        ExecDemoEvent {
+            offset_minutes: 31,
+            user: "andresl",
+            message: "andresl : a password is required ; PWD=/home/andresl ; USER=root ; COMMAND=/usr/bin/nmap -sS 198.51.100.0/24",
+        },
+        ExecDemoEvent {
+            offset_minutes: 20,
+            user: "andresl",
+            message: "andresl : TTY=pts/1 ; PWD=/home/andresl ; USER=root ; COMMAND=/usr/bin/nmap -sS 198.51.100.0/24",
+        },
+        ExecDemoEvent {
+            offset_minutes: 16,
+            user: "andresl",
+            message: "andresl : TTY=pts/1 ; PWD=/home/andresl ; USER=root ; COMMAND=/usr/bin/crontab -e",
+        },
+        ExecDemoEvent {
+            offset_minutes: 8,
+            user: "alice",
+            message: "alice : TTY=pts/2 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/id",
+        },
+        ExecDemoEvent {
+            offset_minutes: 3,
+            user: "alice",
+            message: "alice : TTY=pts/2 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/systemctl status sentinel-api",
+        },
+    ]
+}
+
+fn exec_demo_entries(now: DateTime<Utc>, generation: &str) -> Vec<(JournalEntry, DateTime<Utc>)> {
+    exec_demo_script()
+        .into_iter()
+        .enumerate()
+        .map(|(index, event)| {
+            let occurred = now - Duration::minutes(event.offset_minutes);
+            let sequence = 8000 + index;
+            let entry = JournalEntry {
+                cursor: format!("s=demo-exec;i={sequence};b=demo"),
+                realtime_timestamp: occurred.timestamp_micros().to_string(),
+                hostname: Some("edge-01".to_string()),
+                identifier: Some("sudo".to_string()),
+                message: Some(json!(event.message)),
+                boot_id: Some("demo-boot".to_string()),
+                seqnum: Some(sequence.to_string()),
+                pid: Some((3000 + index).to_string()),
+            };
+            let parsed = normalize_journal_entry(&entry, generation)
+                .expect("exec demo fixture must parse")
+                .expect("exec demo fixture must be a process event");
+            assert_eq!(parsed.user.name.as_deref(), Some(event.user));
+            let received = occurred + Duration::milliseconds(180 + index as i64);
+            (entry, received)
+        })
+        .collect()
+}
+
 fn main() -> ExitCode {
     let options = match parse_args(env::args().skip(1)) {
         Ok(Parsed::Run(options)) => options,
@@ -428,6 +513,36 @@ fn main() -> ExitCode {
     } else if options.linux_demo {
         let now = Utc::now();
         for (entry, received) in linux_demo_entries(now, &options.generation) {
+            let raw = match serde_json::to_string(&entry) {
+                Ok(raw) => raw,
+                Err(error) => {
+                    eprintln!("cannot serialize generated demo record: {error}");
+                    failed += 1;
+                    continue;
+                }
+            };
+            let event = match normalize_journal_entry(&entry, &options.generation) {
+                Ok(Some(event)) => event,
+                Ok(None) => continue,
+                Err(error) => {
+                    eprintln!("cannot normalize generated demo record: {error}");
+                    failed += 1;
+                    continue;
+                }
+            };
+            match store.admit(&event, &raw, received) {
+                Ok(Admission::Inserted) => admitted += 1,
+                Ok(Admission::Duplicate) => duplicates += 1,
+                Ok(Admission::Conflict) => conflicts += 1,
+                Err(error) => {
+                    eprintln!("cannot admit demo record: {error}");
+                    failed += 1;
+                }
+            }
+        }
+    } else if options.exec_demo {
+        let now = Utc::now();
+        for (entry, received) in exec_demo_entries(now, &options.generation) {
             let raw = match serde_json::to_string(&entry) {
                 Ok(raw) => raw,
                 Err(error) => {
@@ -516,6 +631,9 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use sentinel_agent_core::{EventQuery, RiskLevel};
+    use sentinel_protocol::{EventCategory, Outcome};
+
     use super::*;
 
     fn args(values: &[&str]) -> Vec<String> {
@@ -543,11 +661,32 @@ mod tests {
         assert_eq!(options.generation, "lab-2");
         assert!(options.linux_demo);
         assert!(!options.demo);
+        assert!(!options.exec_demo);
+
+        let Parsed::Run(exec_options) =
+            parse_args(args(&["--database", "exec.db", "--exec-demo"])).unwrap()
+        else {
+            panic!("expected run options");
+        };
+        assert_eq!(exec_options.database, PathBuf::from("exec.db"));
+        assert!(exec_options.exec_demo);
+        assert!(!exec_options.demo);
+        assert!(!exec_options.linux_demo);
+        assert!(exec_options.files.is_empty());
 
         assert!(parse_args(args(&[]))
             .unwrap_err()
             .contains("provide --demo"));
         assert!(parse_args(args(&["--demo", "--linux-demo"]))
+            .unwrap_err()
+            .contains("choose only one"));
+        assert!(parse_args(args(&["--demo", "--exec-demo"]))
+            .unwrap_err()
+            .contains("choose only one"));
+        assert!(parse_args(args(&["--linux-demo", "--exec-demo"]))
+            .unwrap_err()
+            .contains("choose only one"));
+        assert!(parse_args(args(&["--exec-demo", "event.xml"]))
             .unwrap_err()
             .contains("choose only one"));
         assert!(parse_args(args(&["--bogus"]))
@@ -710,6 +849,129 @@ mod tests {
         assert_eq!(alert.matched_count, 5);
         let detail = store.incident_detail(incidents[0].id).unwrap().unwrap();
         assert_eq!(detail.alerts[0].evidence.len(), 6);
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let mut file = path.clone().into_os_string();
+            file.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(file));
+        }
+    }
+
+    #[test]
+    fn exec_demo_dataset_parses_and_contains_expected_codes() {
+        let now = "2026-12-22T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let generated = exec_demo_entries(now, "exec-demo-test");
+        assert_eq!(generated.len(), 6);
+
+        let mut events = Vec::new();
+        for (entry, received) in &generated {
+            let raw = serde_json::to_string(entry).unwrap();
+            let roundtrip: JournalEntry = serde_json::from_str(&raw).unwrap();
+            assert_eq!(&roundtrip, entry);
+            let event = normalize_journal_entry(entry, "exec-demo-test")
+                .unwrap()
+                .unwrap();
+            assert!(*received <= now);
+            assert!(event.timestamp <= now);
+            assert_eq!(event.sentinel.source, "linux.journal");
+            assert_eq!(event.sentinel.provider, "sudo");
+            assert_eq!(event.host.name, "edge-01");
+            assert!(event.event.category.contains(&EventCategory::Process));
+            events.push(event);
+        }
+
+        let codes: Vec<&str> = events
+            .iter()
+            .map(|event| event.event.code.as_str())
+            .collect();
+        assert_eq!(codes, ["1003", "1004", "1003", "1003", "1003", "1003"]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.user.name.as_deref() == Some("andresl"))
+                .count(),
+            4
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.user.name.as_deref() == Some("alice"))
+                .count(),
+            2
+        );
+        let nmap = events
+            .iter()
+            .find(|event| {
+                event.process.as_ref().and_then(|p| p.name.as_deref()) == Some("nmap")
+                    && event.event.outcome == Outcome::Success
+            })
+            .expect("elevated nmap event");
+        let process = nmap.process.as_ref().unwrap();
+        assert_eq!(process.elevated, Some(true));
+        assert_eq!(process.effective_user.as_deref(), Some("root"));
+    }
+
+    #[test]
+    fn exec_demo_dataset_creates_one_execution_incident_with_two_alerts() {
+        let now = "2026-12-22T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "sentinel-replay-exec-demo-{}-{}.db",
+            std::process::id(),
+            now.timestamp_millis()
+        ));
+        let mut store = Store::open(&path).unwrap();
+        for (entry, received) in exec_demo_entries(now, "exec-demo-test") {
+            let raw = serde_json::to_string(&entry).unwrap();
+            let event = normalize_journal_entry(&entry, "exec-demo-test")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                store.admit(&event, &raw, received).unwrap(),
+                Admission::Inserted
+            );
+        }
+        let health = store.health().unwrap();
+        assert_eq!(health.fact_count, 6);
+        assert_eq!(health.open_gaps, 0);
+        let code_1003 = store
+            .query_events(&EventQuery {
+                codes: vec!["1003".to_string()],
+                limit: 200,
+                ..EventQuery::default()
+            })
+            .unwrap();
+        let code_1004 = store
+            .query_events(&EventQuery {
+                codes: vec!["1004".to_string()],
+                limit: 200,
+                ..EventQuery::default()
+            })
+            .unwrap();
+        assert_eq!(code_1003.items.len(), 5);
+        assert_eq!(code_1004.items.len(), 1);
+
+        let incidents = store.incidents(10).unwrap();
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].host, "edge-01");
+        assert_eq!(incidents[0].account, "andresl");
+        assert_eq!(incidents[0].rule_family, "execution");
+        assert_eq!(incidents[0].severity, RiskLevel::High);
+        assert_eq!(incidents[0].risk_score, 65);
+        assert_eq!(incidents[0].alert_count, 2);
+
+        let alerts = store.alerts(None, 10).unwrap();
+        assert_eq!(alerts.len(), 2);
+        assert!(alerts
+            .iter()
+            .all(|alert| alert.rule_id == "sensitive_command_execution"));
+        assert!(alerts.iter().all(|alert| alert.matched_count == 1));
+        let detail = store.incident_detail(incidents[0].id).unwrap().unwrap();
+        assert_eq!(detail.alerts.len(), 2);
+        for alert in &detail.alerts {
+            assert_eq!(alert.evidence.len(), 1);
+            assert_eq!(alert.evidence[0].role, "trigger");
+            assert_eq!(alert.alert.source_ip, "");
+        }
         drop(store);
         for suffix in ["", "-wal", "-shm"] {
             let mut file = path.clone().into_os_string();
