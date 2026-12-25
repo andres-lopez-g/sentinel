@@ -30,8 +30,8 @@ Hallmark's Floor and app-screen guidance were applied as a design reference (no 
 - **Header and health:** collector state, source, active generation, last record ID, stored facts, compressed raw bytes, open gaps and API version refresh every 5 seconds while the tab is visible and auto-refresh is enabled. The connection pill reports healthy, degraded, gaps or offline state.
 - **Gaps:** the gaps table appears only when the API reports gap rows, with a counter and recovery state.
 - **Incidents:** sortable-by-receipt server order is shown in a dense table with severity, risk, status and host/account columns. Opening an incident (row click or keyboard-accessible button) shows score components, evidence links that open the linked event, the append-only timeline, status transitions with `expected_revision`, and note creation. Evidence role labels are `Disparador` for `trigger`, `Fallo` for `failure` and `Evidencia` for other/unknown roles; process alerts with no source IP show an empty/omitted IP instead of a placeholder.
-- **Events:** filters cover local-time occurrence bounds, codes (`4624`/`4625`/`1001`/`1002`/`1003`/`1004`), outcome, account, source IP, generation and page size. Filter state is mirrored in the URL query string, the filter panel is collapsible (collapsed by default on narrow screens), and pagination uses the API's opaque cursor with "Cargar más". The current page exports to CSV or JSON in the browser.
-- **Event detail:** selecting a row or its "Ver" button opens a dialog with the summary, normalized JSON (including the optional `process` extension for sudo events) and original XML/raw payload, including the raw-retention expiry message.
+- **Events:** filters cover local-time occurrence bounds, codes (`4624`/`4625`/`4688`/`1001`/`1002`/`1003`/`1004`), outcome, account, source IP, generation and page size. Filter state is mirrored in the URL query string, the filter panel is collapsible (collapsed by default on narrow screens), and pagination uses the API's opaque cursor with "Cargar más". The current page exports to CSV or JSON in the browser.
+- **Event detail:** selecting a row or its "Ver" button opens a dialog with the summary, normalized JSON (including the optional `process` extension for sudo and Windows 4688 events) and original XML/raw payload, including the raw-retention expiry message.
 - **Suppressions:** the suppressions table lists active, expired and revoked records from `GET /api/v1/suppressions`. "Nueva supresión" posts `rule_id`, optional `host`/`account`, `reason`, `created_by` and an `expires_at` converted from local time to UTC RFC 3339. Active rows can be revoked through `DELETE /api/v1/suppressions/{id}` with a confirmation prompt. All results come from the real API; no success is shown for an unperformed request.
 - **Responsive tables:** below 760px each data row restacks as labelled blocks (the header row remains available to assistive tech) so no required column is hidden or off-screen; dialogs and grids collapse to a single column.
 
@@ -43,6 +43,7 @@ CARGO_TARGET_DIR=/path/to/target cargo build -p sentinel-api -p sentinel-agent -
 CARGO_TARGET_DIR=/path/to/target target/debug/sentinel-replay --database /tmp/ui.db --demo
 CARGO_TARGET_DIR=/path/to/target target/debug/sentinel-replay --database /tmp/ui.db --linux-demo
 CARGO_TARGET_DIR=/path/to/target target/debug/sentinel-replay --database /tmp/ui.db --exec-demo
+CARGO_TARGET_DIR=/path/to/target target/debug/sentinel-replay --database /tmp/ui.db --win-exec-demo
 
 # 2. Start the loopback API and open the printed #token URL
 CARGO_TARGET_DIR=/path/to/target target/debug/sentinel-api --database /tmp/ui.db --bind 127.0.0.1:8787 --token-file /tmp/ui.token

@@ -20,12 +20,15 @@ cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --de
 # 1b. Or generate the 6-entry Linux sudo process demo (2 alerts, 1 high incident)
 cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel-exec.db --exec-demo
 
+# 1c. Or generate the 7-entry Windows 4688 process demo (3 alerts, 1 high incident)
+cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel-win-exec.db --win-exec-demo
+
 # 2. Start the loopback API and print the one-time explorer URL
 cargo run -p sentinel-api -- --database sentinel.db
 ```
 
 The second command prints `Sentinel explorer: http://127.0.0.1:8787/#token=<token>`. Open it in a browser, or connect the native Rune console with
-`sentinel-ui --url http://127.0.0.1:8787 --token-file sentinel.db.token` (see [RUNE_UI.md](RUNE_UI.md)). The demo dataset contains 33 events, including five failed network logons in five minutes followed by a successful one for `j.doe` from `203.0.113.45`; it raises one critical incident with six evidence links. The `--exec-demo` dataset contains 6 sudo process events (5 successful `1003` and 1 denied `1004`) on `edge-01`, raising one high `execution` incident with two `sensitive_command_execution` alerts.
+`sentinel-ui --url http://127.0.0.1:8787 --token-file sentinel.db.token` (see [RUNE_UI.md](RUNE_UI.md)). The demo dataset contains 33 events, including five failed network logons in five minutes followed by a successful one for `j.doe` from `203.0.113.45`; it raises one critical incident with six evidence links. The `--exec-demo` dataset contains 6 sudo process events (5 successful `1003` and 1 denied `1004`) on `edge-01`, raising one high `execution` incident with two `sensitive_command_execution` alerts. The `--win-exec-demo` dataset contains 7 Windows 4688 process-creation events on `lab-win-01`, raising one high `execution` incident with three `sensitive_command_execution` alerts (two elevated high, one limited-token medium).
 
 Equivalent with `curl`:
 
@@ -60,7 +63,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/v1/health
 | --- | --- |
 | `from`, `to` | Occurrence-time (`SystemTime`) bounds in RFC 3339. Defaults to the last 24 hours. Ranges over 90 days are rejected. |
 | `received_from`, `received_to` | Optional spool receipt-time bounds with the same defaults and 90-day cap. |
-| `code` | Comma-separated event codes, for example `4624,4625` or `1003,1004`. |
+| `code` | Comma-separated event codes, for example `4624,4625`, `4688` or `1003,1004`. |
 | `outcome` | `success`, `failure` or `unknown`. |
 | `account` | Exact target account match, case-insensitive. |
 | `source_ip` | Exact source IP match. |
@@ -177,7 +180,7 @@ The embedded explorer is documented in [UI.md](UI.md), including its design toke
 - The header reports collector connection state with refresh and 5-second auto-refresh controls. The health band, gaps table and incident list refresh with the polling loop while the tab is visible; events refresh on demand.
 - Health is presented as a compact metric band (collector state, source, active generation, last record ID, stored facts, compressed raw bytes, open gaps and API version). The gaps table appears only when gap records exist.
 - An incidents table shows severity, risk score, status, host, account, alert count and update time. Opening an incident shows its alerts, score components, evidence links (which open the linked event detail), and the append-only timeline. Analysts can append notes and apply guarded status transitions from the dialog.
-- Filters cover occurrence window, code (`4624`/`4625` for Windows, `1001`/`1002` for Linux SSH, `1003`/`1004` for Linux sudo process events), outcome, account, source IP, generation and page size. The filter panel is collapsible, filter state is mirrored in the URL query string, and results preserve filters through keyset cursors for "Cargar más".
+- Filters cover occurrence window, code (`4624`/`4625`/`4688` for Windows, `1001`/`1002` for Linux SSH, `1003`/`1004` for Linux sudo process events), outcome, account, source IP, generation and page size. The filter panel is collapsible, filter state is mirrored in the URL query string, and results preserve filters through keyset cursors for "Cargar más".
 - Selecting a row or its detail button opens a native `<dialog>` with the normalized event and raw payload evidence; rows are keyboard accessible and updates are announced through `aria-live`. On narrow screens data rows restack as labelled blocks.
 - The suppressions section lists `GET /api/v1/suppressions`, creates time-boxed records through `POST /api/v1/suppressions` (local expiry is converted to UTC RFC 3339), and revokes active records through `DELETE /api/v1/suppressions/{id}` with confirmation. Existing alerts and evidence are unaffected.
 - The current event page can be exported as CSV or JSON in the browser.
@@ -195,6 +198,9 @@ cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --li
 
 # Synthetic sudo process dataset (6 process events, 2 sensitive-command alerts, 1 high incident)
 cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --exec-demo
+
+# Synthetic Windows 4688 process dataset (7 process events, 3 alerts, 1 high incident)
+cargo run -p sentinel-agent --bin sentinel-replay -- --database sentinel.db --win-exec-demo
 ```
 
 See [LINUX_COLLECTOR.md](LINUX_COLLECTOR.md) for the Linux source mapping and cursor behavior.

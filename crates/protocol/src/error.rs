@@ -13,6 +13,8 @@ pub enum ParseError {
     InvalidTimestamp(String),
     #[error("invalid logon type: {0}")]
     InvalidLogonType(String),
+    #[error("invalid process id: {0}")]
+    InvalidProcessId(String),
     #[error("event failed validation: {0}")]
     Validation(#[from] ValidationError),
 }

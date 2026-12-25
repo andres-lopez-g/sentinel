@@ -126,3 +126,85 @@ fn rejects_records_without_a_provider_or_with_a_bad_logon_type() {
         ParseError::InvalidLogonType("two".to_string())
     );
 }
+
+#[test]
+fn parses_process_creation_4688_by_field_name() {
+    let event = parse_event_xml(&fixture("4688.xml"), "lab-1").expect("valid 4688 fixture");
+
+    assert_eq!(event.event.code, "4688");
+    assert_eq!(event.event.outcome, Outcome::Success);
+    assert_eq!(
+        event.event.category,
+        vec![sentinel_protocol::EventCategory::Process]
+    );
+    assert_eq!(event.host.name, "lab-win-01");
+    assert_eq!(event.host.os.os_type, sentinel_protocol::OsType::Windows);
+    assert_eq!(event.user.name.as_deref(), Some("j.doe"));
+    assert_eq!(event.user.id.as_deref(), Some("S-1-5-21-100-200-300-1001"));
+    assert_eq!(event.source.ip, None);
+    assert_eq!(event.source.logon_type, None);
+
+    let process = event.process.as_ref().expect("process fields");
+    assert_eq!(process.name.as_deref(), Some("nmap.exe"));
+    assert_eq!(process.executable.as_deref(), Some(r"C:\Tools\nmap.exe"));
+    assert_eq!(
+        process.command_line.as_deref(),
+        Some(r"C:\Tools\nmap.exe -sS 198.51.100.0/24")
+    );
+    assert_eq!(process.parent_name.as_deref(), Some("cmd.exe"));
+    assert_eq!(process.pid, Some(0x1f40));
+    assert_eq!(process.elevated, Some(true));
+    assert_eq!(process.effective_user, None);
+
+    assert_eq!(event.sentinel.source, WINDOWS_SECURITY_SOURCE);
+    assert_eq!(event.sentinel.record_id, "1732");
+    assert_eq!(event.local_key(), ("lab-1".to_string(), "1732".to_string()));
+    assert_eq!(
+        event.timestamp,
+        "2026-01-10T15:08:22.25Z".parse::<DateTime<Utc>>().unwrap()
+    );
+}
+
+#[test]
+fn parses_limited_process_token_placeholders_and_stable_id() {
+    let xml = fixture("4688.xml")
+        .replace("%%1937", "%%1938")
+        .replace(r"C:\Tools\nmap.exe -sS 198.51.100.0/24", "-")
+        .replace(
+            "<Data Name=\"ParentProcessName\">C:\\Windows\\System32\\cmd.exe</Data>",
+            "",
+        );
+    let event = parse_event_xml(&xml, "lab-1").unwrap();
+    let process = event.process.as_ref().unwrap();
+    assert_eq!(process.name.as_deref(), Some("nmap.exe"));
+    assert_eq!(process.command_line, None);
+    assert_eq!(process.parent_name, None);
+    assert_eq!(process.elevated, Some(false));
+
+    let retry = parse_event_xml(&xml, "lab-1").unwrap();
+    let next_generation = parse_event_xml(&xml, "lab-2").unwrap();
+    assert_eq!(event.event.id, retry.event.id);
+    assert_ne!(event.event.id, next_generation.event.id);
+}
+
+#[test]
+fn rejects_malformed_process_ids_and_keeps_unknown_elevation_absent() {
+    let bad_pid = fixture("4688.xml").replace("0x1f40", "not-a-pid");
+    assert_eq!(
+        parse_event_xml(&bad_pid, "lab-1").unwrap_err(),
+        ParseError::InvalidProcessId("not-a-pid".to_string())
+    );
+
+    let unknown_elevation = fixture("4688.xml").replace("%%1937", "%%9999");
+    let event = parse_event_xml(&unknown_elevation, "lab-1").unwrap();
+    assert_eq!(event.process.unwrap().elevated, None);
+
+    let no_name = fixture("4688.xml").replace(
+        "<Data Name=\"NewProcessName\">C:\\Tools\\nmap.exe</Data>",
+        "",
+    );
+    let event = parse_event_xml(&no_name, "lab-1").unwrap();
+    let process = event.process.unwrap();
+    assert_eq!(process.name, None);
+    assert_eq!(process.executable, None);
+}

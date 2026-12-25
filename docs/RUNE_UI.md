@@ -112,7 +112,7 @@ usage: sentinel-ui [OPTIONS] [RUNE TOOLING FLAGS]
   requires a reason). Notes and transitions send `expected_revision`; a `409` conflict is shown
   inline and reloads the incident so the next action uses the current revision; `401` returns to
   the token gate.
-- **Events:** filters for codes `1001`/`1002`/`1003`/`1004`/`4624`/`4625` (checkboxes), outcome
+- **Events:** filters for codes `1001`/`1002`/`1003`/`1004`/`4624`/`4625`/`4688` (checkboxes), outcome
   (`success`/`failure`), account, source IP, generation and page limit; **Aplicar filtros**,
   **Limpiar** and cursor pagination via **Cargar más** when `next_cursor` is present. Selecting an
   event loads `GET /api/v1/events/{generation}/{record_id}` and renders the summary, pretty-printed
@@ -239,7 +239,7 @@ Example live run against a synthetic Linux demo database:
 ```bash
 cargo build -p sentinel-agent --bin sentinel-replay -p sentinel-api
 target/debug/sentinel-replay --database /tmp/sentinel-ui-live.db --linux-demo
-# or seed sudo process telemetry with --exec-demo
+# or seed sudo process telemetry with --exec-demo (or --win-exec-demo for Windows 4688)
 target/debug/sentinel-api --database /tmp/sentinel-ui-live.db \
   --bind 127.0.0.1:8787 --token-file /tmp/sentinel-ui-live.db.token &
 SENTINEL_TEST_API_URL=http://127.0.0.1:8787 \
