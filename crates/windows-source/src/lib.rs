@@ -16,10 +16,10 @@ pub use native::{EventLogSource, RenderedEvent, SourceError};
 
 /// Channels the collector reads in the local MVP.
 pub const SECURITY_CHANNEL: &str = "Security";
-/// Provider required for the authentication events in scope.
+/// Provider required for the security events in scope.
 pub const SECURITY_PROVIDER: &str = "Microsoft-Windows-Security-Auditing";
-/// Event IDs admitted by the collector.
-pub const ELIGIBLE_CODES: [&str; 2] = ["4624", "4625"];
-/// Source-side filter: the same provider/channel/code triple used by tests.
+/// Event IDs admitted by the collector (logons and process creation).
+pub const ELIGIBLE_CODES: [&str; 3] = ["4624", "4625", "4688"];
+/// Source-side filter matching the provider and eligible event codes.
 pub const EVENT_QUERY: &str =
-    "*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4624 or EventID=4625)]]";
+    "*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4624 or EventID=4625 or EventID=4688)]]";

@@ -103,10 +103,12 @@ mod tests {
     }
 
     #[test]
-    fn only_logon_codes_are_eligible() {
+    fn only_supported_codes_are_eligible() {
         assert!(is_eligible_code("4624"));
         assert!(is_eligible_code("4625"));
+        assert!(is_eligible_code("4688"));
         assert!(!is_eligible_code("4634"));
+        assert!(!is_eligible_code("4689"));
         assert!(!is_eligible_code("4624 "));
     }
 }
