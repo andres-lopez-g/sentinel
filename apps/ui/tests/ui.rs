@@ -39,6 +39,7 @@ fn every_scene_renders_with_unique_keys() {
             assert!(rt.find("filter-code-1002").is_some());
             assert!(rt.find("filter-code-1003").is_some());
             assert!(rt.find("filter-code-1004").is_some());
+            assert!(rt.find("filter-code-4688").is_some());
             assert!(rt.find("event-row-linux-1-16").is_some());
         }
         if *name == "event-detail" {
