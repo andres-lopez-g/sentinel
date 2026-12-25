@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This is an early pre-release: interfaces, storage and operational guidance may
 change before `0.1.0`.
 
+## [Unreleased]
+
+### Added
+
+- **Windows 4688 process telemetry**: `crates/protocol` now parses Security
+  channel 4688 process-creation XML into normalized `process` events (code
+  `4688`, outcome `success`, category `["process"]`). It maps SubjectUserName/
+  SubjectUserSid to `user.name`/`user.id`, NewProcessName (and its basename) to
+  `process.executable`/`process.name`, ParentProcessName basename to
+  `process.parent_name`, hexadecimal NewProcessId to `process.pid`, CommandLine
+  to `process.command_line` when present, and TokenElevationType to
+  `process.elevated` (`%%1937` true, `%%1936`/`%%1938` false). The existing
+  `sensitive_command_execution` rule evaluates these events on Windows;
+  collection requires the `Audit Process Creation` success policy (and the
+  command-line inclusion policy for CommandLine text).
+- **Windows execution replay demo**: `sentinel-replay --win-exec-demo`
+  generates 7 synthetic Windows 4688 XML records on `lab-win-01` (benign plus
+  elevated `nmap.exe`/`curl.exe` and limited-token `wget.exe` for `j.doe`),
+  producing `admitted=7 facts=7 alerts=3 incidents=1` with one high `execution`
+  incident (two `65` high alerts, one `50` medium alert).
+- **UI 4688 filter**: the embedded web explorer and native Rune console add a
+  `4688` code filter (`4688 proceso Windows` / `4688 · proceso Windows`).
+
+### Limitations
+
+- Windows 4688 parsing and replay are covered by synthetic fixtures and tests;
+  real audit-policy collection, clean-VM verification, service packaging and
+  token ACL hardening remain pending. Process telemetry still has no runtime
+  command list/role profiles, arguments/destinations, 4689 termination,
+  auditd/eBPF or process-network correlation.
+
 ## [0.1.0-alpha.3] - 2026-12-24
 
 ### Added
