@@ -2030,3 +2030,73 @@ fn process_events_without_required_fields_are_ignored() {
     assert!(store.alerts(None, 50).unwrap().is_empty());
     assert!(store.incidents(50).unwrap().is_empty());
 }
+
+#[test]
+fn windows_4688_process_creation_feeds_sensitive_execution_rule() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let base = "2026-12-22T12:00:00.000Z".parse::<DateTime<Utc>>().unwrap();
+    let elevated_xml = fixture("4688.xml");
+    let elevated = parse_event_xml(&elevated_xml, "win-1").unwrap();
+    assert_eq!(elevated.event.code, "4688");
+    assert_eq!(
+        store
+            .admit(&elevated, &elevated_xml, base + Duration::seconds(1))
+            .unwrap(),
+        Admission::Inserted
+    );
+
+    let limited_xml = elevated_xml
+        .replace(
+            "<EventRecordID>1732</EventRecordID>",
+            "<EventRecordID>1733</EventRecordID>",
+        )
+        .replace(
+            "2026-01-10T15:08:22.2500000Z",
+            "2026-12-22T12:05:00.0000000Z",
+        )
+        .replace("0x1f40", "0x1f41")
+        .replace("%%1937", "%%1938")
+        .replace(r"C:\Tools\nmap.exe", r"C:\Windows\System32\curl.exe")
+        .replace("-sS 198.51.100.0/24", "https://example.invalid/health");
+    let limited = parse_event_xml(&limited_xml, "win-1").unwrap();
+    assert_eq!(
+        store
+            .admit(&limited, &limited_xml, base + Duration::minutes(5))
+            .unwrap(),
+        Admission::Inserted
+    );
+
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 2);
+    let elevated_alert = alerts
+        .iter()
+        .find(|alert| alert.trigger_record_id == "1732")
+        .unwrap();
+    assert_eq!(elevated_alert.rule_id, "sensitive_command_execution");
+    assert_eq!(
+        elevated_alert.fingerprint,
+        "sensitive_command_execution:v1.0.0:win-1:1732"
+    );
+    assert_eq!(elevated_alert.host, "lab-win-01");
+    assert_eq!(elevated_alert.account, "j.doe");
+    assert_eq!(elevated_alert.source_ip, "");
+    assert_eq!(elevated_alert.risk_score, 65);
+    assert_eq!(elevated_alert.risk_level, RiskLevel::High);
+
+    let limited_alert = alerts
+        .iter()
+        .find(|alert| alert.trigger_record_id == "1733")
+        .unwrap();
+    assert_eq!(limited_alert.risk_score, 50);
+    assert_eq!(limited_alert.risk_level, RiskLevel::Medium);
+
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].host, "lab-win-01");
+    assert_eq!(incidents[0].account, "j.doe");
+    assert_eq!(incidents[0].rule_family, "execution");
+    assert_eq!(incidents[0].severity, RiskLevel::High);
+    assert_eq!(incidents[0].risk_score, 65);
+    assert_eq!(incidents[0].alert_count, 2);
+}

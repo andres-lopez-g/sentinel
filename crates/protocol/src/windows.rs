@@ -16,7 +16,8 @@ use uuid::Uuid;
 use crate::error::ParseError;
 use crate::model::{
     EventCategory, EventFields, EventKind, HostFields, HostOs, LogonType, NormalizedEvent, OsType,
-    Outcome, SentinelFields, SourceFields, UserFields, PARSER_VERSION, SCHEMA_VERSION,
+    Outcome, ProcessFields, SentinelFields, SourceFields, UserFields, PARSER_VERSION,
+    SCHEMA_VERSION,
 };
 use crate::validation::{clean_optional, validate};
 
@@ -145,64 +146,147 @@ pub fn parse_event_xml(xml: &str, source_generation: &str) -> Result<NormalizedE
     let system_time = required(&system, "SystemTime", "TimeCreated@SystemTime")?;
 
     let outcome = match code.as_str() {
-        "4624" => Outcome::Success,
+        "4624" | "4688" => Outcome::Success,
         "4625" => Outcome::Failure,
         other => return Err(ParseError::UnsupportedCode(other.to_string())),
-    };
-
-    let user_name = clean_optional(field(&data, "TargetUserName")).map(str::to_string);
-    let user_id =
-        clean_optional(field(&data, "TargetUserSid").or_else(|| field(&data, "TargetSid")))
-            .map(str::to_string);
-    let ip =
-        clean_optional(field(&data, "IpAddress")).and_then(|value| value.parse::<IpAddr>().ok());
-    let logon_type = match clean_optional(field(&data, "LogonType")) {
-        Some(value) => Some(
-            value
-                .parse::<i32>()
-                .map(LogonType::new)
-                .map_err(|_| ParseError::InvalidLogonType(value.to_string()))?,
-        ),
-        None => None,
     };
 
     let id = Uuid::new_v5(
         &SOURCE_NAMESPACE,
         format!("{source_generation}:{record_id}").as_bytes(),
     );
-    let event = NormalizedEvent {
-        schema_version: SCHEMA_VERSION,
-        timestamp: parse_windows_time(&system_time)?,
-        event: EventFields {
-            id,
-            kind: EventKind::Event,
-            category: vec![EventCategory::Authentication],
-            code,
-            outcome,
+    let timestamp = parse_windows_time(&system_time)?;
+    let sentinel = SentinelFields {
+        source: WINDOWS_SECURITY_SOURCE.to_string(),
+        provider,
+        record_id,
+        source_generation: source_generation.trim().to_string(),
+        parser_version: PARSER_VERSION.to_string(),
+    };
+    let host = HostFields {
+        name: computer,
+        os: HostOs {
+            os_type: OsType::Windows,
         },
-        host: HostFields {
-            name: computer,
-            os: HostOs {
-                os_type: OsType::Windows,
+    };
+
+    let event = if code == "4688" {
+        let user_name = clean_optional(field(&data, "SubjectUserName")).map(str::to_string);
+        let user_id = clean_optional(field(&data, "SubjectUserSid")).map(str::to_string);
+        let executable = clean_optional(field(&data, "NewProcessName")).map(str::to_string);
+        let name = executable
+            .as_deref()
+            .map(path_basename)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let parent_name = clean_optional(field(&data, "ParentProcessName"))
+            .map(path_basename)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let process = ProcessFields {
+            name,
+            executable,
+            command_line: clean_optional(field(&data, "CommandLine")).map(str::to_string),
+            parent_name,
+            pid: parse_process_id(clean_optional(field(&data, "NewProcessId")))?,
+            elevated: parse_elevation(clean_optional(field(&data, "TokenElevationType"))),
+            effective_user: None,
+        };
+        NormalizedEvent {
+            schema_version: SCHEMA_VERSION,
+            timestamp,
+            event: EventFields {
+                id,
+                kind: EventKind::Event,
+                category: vec![EventCategory::Process],
+                code,
+                outcome,
             },
-        },
-        user: UserFields {
-            name: user_name,
-            id: user_id,
-        },
-        source: SourceFields { ip, logon_type },
-        process: None,
-        sentinel: SentinelFields {
-            source: WINDOWS_SECURITY_SOURCE.to_string(),
-            provider,
-            record_id,
-            source_generation: source_generation.trim().to_string(),
-            parser_version: PARSER_VERSION.to_string(),
-        },
+            host,
+            user: UserFields {
+                name: user_name,
+                id: user_id,
+            },
+            source: SourceFields::default(),
+            process: Some(process),
+            sentinel,
+        }
+    } else {
+        let user_name = clean_optional(field(&data, "TargetUserName")).map(str::to_string);
+        let user_id =
+            clean_optional(field(&data, "TargetUserSid").or_else(|| field(&data, "TargetSid")))
+                .map(str::to_string);
+        let ip = clean_optional(field(&data, "IpAddress"))
+            .and_then(|value| value.parse::<IpAddr>().ok());
+        let logon_type = match clean_optional(field(&data, "LogonType")) {
+            Some(value) => Some(
+                value
+                    .parse::<i32>()
+                    .map(LogonType::new)
+                    .map_err(|_| ParseError::InvalidLogonType(value.to_string()))?,
+            ),
+            None => None,
+        };
+        NormalizedEvent {
+            schema_version: SCHEMA_VERSION,
+            timestamp,
+            event: EventFields {
+                id,
+                kind: EventKind::Event,
+                category: vec![EventCategory::Authentication],
+                code,
+                outcome,
+            },
+            host,
+            user: UserFields {
+                name: user_name,
+                id: user_id,
+            },
+            source: SourceFields { ip, logon_type },
+            process: None,
+            sentinel,
+        }
     };
 
     validate(&event)?;
     Ok(event)
+}
+
+/// Basename of a Windows or Unix path, trimmed. Used for `process.name` and
+/// `process.parent_name`; the full path stays in `process.executable`.
+fn path_basename(value: &str) -> &str {
+    value.trim().rsplit(['/', '\\']).next().unwrap_or("").trim()
+}
+
+/// Parse the hexadecimal `NewProcessId` reported by 4688. Placeholder values
+/// are already absent; an unprefixed number is accepted as decimal.
+fn parse_process_id(value: Option<&str>) -> Result<Option<u32>, ParseError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let parsed = match value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => value.parse::<u32>(),
+    };
+    parsed
+        .map(Some)
+        .map_err(|_| ParseError::InvalidProcessId(value.to_string()))
+}
+
+/// Map `TokenElevationType` to the normalized `process.elevated` flag.
+/// `%%1937` (full token) is elevated; `%%1936` (default) and `%%1938`
+/// (limited/filtered token) are not. Unknown or absent values stay unknown.
+fn parse_elevation(value: Option<&str>) -> Option<bool> {
+    match value? {
+        "%%1937" | "TokenElevationTypeFull" => Some(true),
+        "%%1936" | "TokenElevationTypeDefault" | "%%1938" | "TokenElevationTypeLimited" => {
+            Some(false)
+        }
+        _ => None,
+    }
 }
 
 fn xml_error(error: impl std::fmt::Display) -> ParseError {
