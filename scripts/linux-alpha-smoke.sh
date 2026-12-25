@@ -207,6 +207,17 @@ for expected in "admitted=6" "facts=6" "failed=0" "alerts=2" "incidents=1"; do
 done
 ok "exec demo replay: admitted=6 facts=6 alerts=2 incidents=1"
 
+step "Replaying synthetic Windows 4688 execution demo"
+WIN_EXEC_REPLAY_OUT="$("$BIN_DIR/sentinel-replay" --win-exec-demo --database "$TMP_DIR/win-exec-demo.db" --generation smoke-win-exec)" ||
+  fail "sentinel-replay --win-exec-demo failed"
+echo "$WIN_EXEC_REPLAY_OUT"
+for expected in "admitted=7" "facts=7" "failed=0" "alerts=3" "incidents=1"; do
+  if ! grep -q -- "$expected" <<<"$WIN_EXEC_REPLAY_OUT"; then
+    fail "win exec replay output is missing '$expected'"
+  fi
+done
+ok "win exec demo replay: admitted=7 facts=7 alerts=3 incidents=1"
+
 # ---------------------------------------------------------------------------
 # 2. Loopback API and explorer against the demo database
 # ---------------------------------------------------------------------------
