@@ -22,6 +22,6 @@ pub use store::{
 };
 
 /// Static catalog of detection rules compiled into this build.
-pub fn rules() -> [RuleDefinition; 3] {
+pub fn rules() -> [RuleDefinition; 5] {
     sentinel_detection::catalog()
 }
