@@ -5,6 +5,7 @@
 //! supplies typed observations and stores the resulting matches.
 
 use chrono::{DateTime, Duration, Utc};
+use sentinel_protocol::FileOperation;
 use serde::{Deserialize, Serialize};
 
 /// Versioned definition of one detection rule.
@@ -75,12 +76,78 @@ pub const SENSITIVE_COMMANDS: [&str; 20] = [
     "gpasswd", "crontab",
 ];
 
+/// Modification of a protected operating-system file or directory.
+pub const PROTECTED_FILE_CHANGE: RuleDefinition = RuleDefinition {
+    id: "protected_file_change",
+    family: "filesystem",
+    version: "1.0.0",
+    title: "Cambio en archivo protegido",
+    description: "Escritura, borrado o cambio de permisos o propietario sobre una ruta protegida (hives SAM/SECURITY/SYSTEM, hosts, tareas programadas, inicio automático, sudoers, shadow, authorized_keys y similares).",
+    base_impact: 50,
+};
+
+/// An elevated process execution followed by a protected-file modification
+/// attributed to the same process on the same host and account.
+pub const ELEVATION_TO_PROTECTED_FILE: RuleDefinition = RuleDefinition {
+    id: "elevation_to_protected_file",
+    family: "filesystem",
+    version: "1.0.0",
+    title: "Elevación seguida de cambio en archivo protegido",
+    description: "Un proceso elevado ejecutado en los 10 minutos previos (mismo host, cuenta y PID o nombre de proceso) modifica una ruta protegida.",
+    base_impact: 50,
+};
+
+/// Corroboration component awarded when a protected-file change is linked to
+/// a preceding elevated process execution.
+pub const FILE_CHAIN_CORROBORATION: u8 = 15;
+/// Maximum distance between the elevated process execution and the file event.
+pub const FILE_CHAIN_WINDOW_MINUTES: i64 = 10;
+
+/// Normalized path markers of protected files and directories. Markers have
+/// no drive letter or leading slash, use `/` separators and ASCII lowercase.
+pub const PROTECTED_PATHS: [&str; 32] = [
+    "windows/system32/config/sam",
+    "windows/system32/config/security",
+    "windows/system32/config/system",
+    "windows/system32/config/default",
+    "windows/system32/config/bcd",
+    "windows/ntds/ntds.dit",
+    "windows/system32/drivers/etc/hosts",
+    "windows/system32/drivers/etc/lmhosts",
+    "windows/system32/tasks",
+    "microsoft/windows/start menu/programs/startup",
+    "windows/system32/sethc.exe",
+    "windows/system32/utilman.exe",
+    "windows/system32/osk.exe",
+    "windows/system32/magnify.exe",
+    "windows/system32/narrator.exe",
+    "windows/win.ini",
+    "etc/shadow",
+    "etc/gshadow",
+    "etc/passwd",
+    "etc/group",
+    "etc/sudoers",
+    "etc/sudoers.d",
+    "etc/ssh/sshd_config",
+    ".ssh/authorized_keys",
+    "etc/cron.d",
+    "etc/crontab",
+    "var/spool/cron",
+    "etc/systemd/system",
+    "etc/pam.d",
+    "etc/ld.so.preload",
+    "etc/rc.local",
+    "etc/hosts",
+];
+
 /// Static catalog of rules implemented by the current release.
-pub fn catalog() -> [RuleDefinition; 3] {
+pub fn catalog() -> [RuleDefinition; 5] {
     [
         AUTH_BURST_THEN_SUCCESS,
         AUTH_FAILURE_BURST,
         SENSITIVE_COMMAND_EXECUTION,
+        PROTECTED_FILE_CHANGE,
+        ELEVATION_TO_PROTECTED_FILE,
     ]
 }
 
@@ -267,6 +334,7 @@ pub struct ProcessObservation {
     pub host: String,
     pub account: String,
     pub process_name: String,
+    pub pid: Option<u32>,
     pub source_ip: Option<String>,
     pub effective_user: Option<String>,
     pub elevated: Option<bool>,
@@ -344,6 +412,207 @@ pub fn match_sensitive_execution(
 
 fn fingerprint_for(rule: &RuleDefinition, key: &str) -> String {
     format!("{}:v{}:{}", rule.id, rule.version, key)
+}
+
+/// Minimal typed facts the protected-file rules need about a file event.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FileObservation {
+    pub generation: String,
+    pub record_id: String,
+    pub host: String,
+    pub account: String,
+    pub path: String,
+    pub operation: FileOperation,
+    pub process_name: Option<String>,
+    pub pid: Option<u32>,
+    pub occurred_at: DateTime<Utc>,
+}
+
+impl FileObservation {
+    /// Stable identity used in alert fingerprints and evidence links.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.generation, self.record_id)
+    }
+}
+
+/// Match of one modifying file operation over a protected path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtectedFileMatch {
+    pub rule: RuleDefinition,
+    pub observation: FileObservation,
+    /// The protected path marker that matched after normalization.
+    pub marker: &'static str,
+}
+
+/// Chain match between a protected-file modification and the elevated
+/// process execution that preceded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElevationFileMatch {
+    pub rule: RuleDefinition,
+    pub file: FileObservation,
+    pub marker: &'static str,
+    pub precursor: ProcessObservation,
+    pub window_start: DateTime<Utc>,
+    pub window_end: DateTime<Utc>,
+}
+
+/// Normalize a Windows or Unix path for protected-path matching: forward
+/// slashes, ASCII lowercase, no Windows device prefix, drive letter or
+/// surrounding slashes.
+pub fn normalize_file_path(path: &str) -> String {
+    let mut normalized = path.trim().replace('\\', "/").to_ascii_lowercase();
+    if let Some(rest) = normalized.strip_prefix("//?/") {
+        normalized = rest.to_string();
+    }
+    while normalized.contains("//") {
+        normalized = normalized.replace("//", "/");
+    }
+    if let Some(rest) = normalized.strip_prefix("/device/") {
+        if let Some((_, tail)) = rest.split_once('/') {
+            normalized = format!("/{tail}");
+        }
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        normalized = normalized[2..].to_string();
+    }
+    normalized
+        .trim_start_matches('/')
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// Whether a normalized path matches one of the protected path markers at a
+/// path-segment boundary (exact file, directory itself or a descendant).
+pub fn matches_protected_path(path: &str) -> Option<&'static str> {
+    let normalized = normalize_file_path(path);
+    if normalized.is_empty() {
+        return None;
+    }
+    PROTECTED_PATHS.iter().copied().find(|marker| {
+        normalized == *marker
+            || normalized.ends_with(&format!("/{marker}"))
+            || normalized.starts_with(&format!("{marker}/"))
+            || normalized.contains(&format!("/{marker}/"))
+    })
+}
+
+/// Whether a file operation mutates content, permissions or ownership.
+pub fn is_modifying_file_operation(operation: FileOperation) -> bool {
+    matches!(
+        operation,
+        FileOperation::Write
+            | FileOperation::Delete
+            | FileOperation::Permissions
+            | FileOperation::Ownership
+    )
+}
+
+/// Match a modifying file operation over a protected path. Missing host,
+/// account or path never match, and read-only or unknown operations are
+/// ignored.
+pub fn match_protected_file_change(observation: &FileObservation) -> Option<ProtectedFileMatch> {
+    if observation.host.trim().is_empty()
+        || observation.account.trim().is_empty()
+        || observation.path.trim().is_empty()
+        || !is_modifying_file_operation(observation.operation)
+    {
+        return None;
+    }
+    let marker = matches_protected_path(&observation.path)?;
+    Some(ProtectedFileMatch {
+        rule: PROTECTED_FILE_CHANGE,
+        observation: observation.clone(),
+        marker,
+    })
+}
+
+/// Whether a process observation represents an elevated execution.
+pub fn process_is_elevated(observation: &ProcessObservation) -> bool {
+    observation.elevated == Some(true)
+        || observation
+            .effective_user
+            .as_deref()
+            .is_some_and(|user| user.trim().eq_ignore_ascii_case("root"))
+}
+
+fn same_process(file: &FileObservation, process: &ProcessObservation) -> bool {
+    if let (Some(file_pid), Some(process_pid)) = (file.pid, process.pid) {
+        return file_pid == process_pid;
+    }
+    match (
+        file.process_name.as_deref().map(normalize_command_name),
+        Some(normalize_command_name(&process.process_name)),
+    ) {
+        (Some(file_name), Some(process_name)) => {
+            !file_name.is_empty() && !process_name.is_empty() && file_name == process_name
+        }
+        _ => false,
+    }
+}
+
+/// Match a protected-file modification against candidate process executions.
+///
+/// A process is a valid precursor when it ran elevated on the same host and
+/// account (ASCII case-insensitive) within `FILE_CHAIN_WINDOW_MINUTES`
+/// before the file event and is attributable to the same process by PID (when
+/// both sides report one) or by normalized process name. The most recent
+/// qualifying precursor is selected deterministically.
+pub fn match_elevation_to_protected_file(
+    file: &FileObservation,
+    processes: &[ProcessObservation],
+) -> Option<ElevationFileMatch> {
+    let file_match = match_protected_file_change(file)?;
+    let lookback = Duration::minutes(FILE_CHAIN_WINDOW_MINUTES);
+    let mut candidates: Vec<&ProcessObservation> = processes
+        .iter()
+        .filter(|process| {
+            process.host == file.host
+                && !process.host.trim().is_empty()
+                && process.account.eq_ignore_ascii_case(&file.account)
+                && process_is_elevated(process)
+                && process.occurred_at <= file.occurred_at
+                && process.occurred_at >= file.occurred_at - lookback
+                && same_process(file, process)
+        })
+        .collect();
+    candidates.sort_by(|left, right| {
+        right
+            .occurred_at
+            .cmp(&left.occurred_at)
+            .then_with(|| right.generation.cmp(&left.generation))
+            .then_with(|| right.record_id.cmp(&left.record_id))
+    });
+    let precursor = (*candidates.first()?).clone();
+    Some(ElevationFileMatch {
+        rule: ELEVATION_TO_PROTECTED_FILE,
+        file: file.clone(),
+        marker: file_match.marker,
+        window_start: precursor.occurred_at,
+        window_end: file.occurred_at,
+        precursor,
+    })
+}
+
+/// Alert fingerprint for a file rule: rule ID, rule version, generation and
+/// the triggering file record.
+pub fn file_alert_fingerprint(rule: &RuleDefinition, observation: &FileObservation) -> String {
+    fingerprint_for(rule, &observation.key())
+}
+
+/// Score a protected-file change. The chain rule adds the corroboration
+/// component because an elevated precursor was linked.
+pub fn score_protected_file_change(chained: bool, asset_criticality: u8) -> RiskBreakdown {
+    let rule = if chained {
+        ELEVATION_TO_PROTECTED_FILE
+    } else {
+        PROTECTED_FILE_CHANGE
+    };
+    RiskBreakdown::compute(
+        rule.base_impact,
+        if chained { FILE_CHAIN_CORROBORATION } else { 0 },
+        asset_criticality,
+    )
 }
 
 /// Alert fingerprint includes the rule version and the triggering record:
@@ -790,10 +1059,12 @@ mod tests {
         assert_eq!(AUTH_FAILURE_BURST.base_impact, 50);
 
         let rules = catalog();
-        assert_eq!(rules.len(), 3);
+        assert_eq!(rules.len(), 5);
         assert_eq!(rules[0].id, "auth_failure_burst_then_success");
         assert_eq!(rules[1].id, "auth_failure_burst");
         assert_eq!(rules[2].id, "sensitive_command_execution");
+        assert_eq!(rules[3].id, "protected_file_change");
+        assert_eq!(rules[4].id, "elevation_to_protected_file");
     }
 
     #[test]
@@ -817,6 +1088,7 @@ mod tests {
             host: "edge-01".to_string(),
             account: "andresl".to_string(),
             process_name: name.to_string(),
+            pid: Some(4242),
             source_ip: None,
             effective_user: Some("root".to_string()),
             elevated: Some(true),
@@ -970,12 +1242,14 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_three_rules_with_expected_metadata() {
+    fn catalog_has_five_rules_with_expected_metadata() {
         let rules = catalog();
-        assert_eq!(rules.len(), 3);
+        assert_eq!(rules.len(), 5);
         assert_eq!(rules[0], AUTH_BURST_THEN_SUCCESS);
         assert_eq!(rules[1], AUTH_FAILURE_BURST);
         assert_eq!(rules[2], SENSITIVE_COMMAND_EXECUTION);
+        assert_eq!(rules[3], PROTECTED_FILE_CHANGE);
+        assert_eq!(rules[4], ELEVATION_TO_PROTECTED_FILE);
         assert_eq!(
             SENSITIVE_COMMAND_EXECUTION.id,
             "sensitive_command_execution"
@@ -986,5 +1260,242 @@ mod tests {
         assert_eq!(SENSITIVE_COMMAND_EXECUTION.base_impact, 50);
         assert_eq!(SENSITIVE_COMMANDS.len(), 20);
         assert_eq!(SENSITIVE_COMMAND_CORROBORATION, 15);
+        assert_eq!(PROTECTED_FILE_CHANGE.id, "protected_file_change");
+        assert_eq!(PROTECTED_FILE_CHANGE.family, "filesystem");
+        assert_eq!(PROTECTED_FILE_CHANGE.version, "1.0.0");
+        assert_eq!(PROTECTED_FILE_CHANGE.base_impact, 50);
+        assert_eq!(
+            ELEVATION_TO_PROTECTED_FILE.id,
+            "elevation_to_protected_file"
+        );
+        assert_eq!(ELEVATION_TO_PROTECTED_FILE.family, "filesystem");
+        assert_eq!(ELEVATION_TO_PROTECTED_FILE.version, "1.0.0");
+        assert_eq!(ELEVATION_TO_PROTECTED_FILE.base_impact, 50);
+        assert_eq!(FILE_CHAIN_CORROBORATION, 15);
+        assert_eq!(FILE_CHAIN_WINDOW_MINUTES, 10);
+    }
+
+    fn file_obs(record_id: &str, path: &str, operation: FileOperation) -> FileObservation {
+        FileObservation {
+            generation: "demo-1".to_string(),
+            record_id: record_id.to_string(),
+            host: "lab-win-01".to_string(),
+            account: "j.doe".to_string(),
+            path: path.to_string(),
+            operation,
+            process_name: Some("powershell.exe".to_string()),
+            pid: Some(10768),
+            occurred_at: at("2026-12-22T12:00:00Z"),
+        }
+    }
+
+    #[test]
+    fn normalizes_windows_and_unix_paths() {
+        assert_eq!(
+            normalize_file_path(r"C:\Windows\System32\config\SAM"),
+            "windows/system32/config/sam"
+        );
+        assert_eq!(
+            normalize_file_path(r"\Device\HarddiskVolume3\Windows\System32\config\SAM"),
+            "windows/system32/config/sam"
+        );
+        assert_eq!(
+            normalize_file_path("/etc/ssh/sshd_config"),
+            "etc/ssh/sshd_config"
+        );
+        assert_eq!(
+            normalize_file_path(
+                r"C:\Users\j.doe\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\evil.lnk"
+            ),
+            "users/j.doe/appdata/roaming/microsoft/windows/start menu/programs/startup/evil.lnk"
+        );
+        assert_eq!(normalize_file_path("  "), "");
+    }
+
+    #[test]
+    fn protected_paths_match_at_segment_boundaries_only() {
+        for marker in PROTECTED_PATHS {
+            let windows_path = format!("C:\\{}", marker.replace('/', "\\"));
+            assert_eq!(
+                matches_protected_path(&windows_path),
+                Some(marker),
+                "{windows_path}"
+            );
+        }
+        assert_eq!(
+            matches_protected_path(r"C:\Windows\System32\config\SAM"),
+            Some("windows/system32/config/sam")
+        );
+        assert_eq!(
+            matches_protected_path("/etc/sudoers.d/90-cloud-init"),
+            Some("etc/sudoers.d")
+        );
+        assert_eq!(
+            matches_protected_path("/home/j.doe/.ssh/authorized_keys"),
+            Some(".ssh/authorized_keys")
+        );
+        assert_eq!(
+            matches_protected_path(r"C:\Windows\System32\Tasks\Updater"),
+            Some("windows/system32/tasks")
+        );
+        assert_eq!(
+            matches_protected_path("/var/spool/cron/crontabs/root"),
+            Some("var/spool/cron")
+        );
+        assert!(matches_protected_path(r"C:\Windows\System32\config\SAM.bak").is_none());
+        assert!(matches_protected_path("/etc/shadow-").is_none());
+        assert!(matches_protected_path(r"C:\Users\j.doe\Documents\notes.txt").is_none());
+        assert!(matches_protected_path("").is_none());
+    }
+
+    #[test]
+    fn protected_file_change_requires_modifying_operation_and_identity() {
+        for operation in [
+            FileOperation::Write,
+            FileOperation::Delete,
+            FileOperation::Permissions,
+            FileOperation::Ownership,
+        ] {
+            let item = file_obs("1", r"C:\Windows\System32\config\SAM", operation);
+            let matched = match_protected_file_change(&item).unwrap();
+            assert_eq!(matched.rule, PROTECTED_FILE_CHANGE);
+            assert_eq!(matched.marker, "windows/system32/config/sam");
+        }
+        for operation in [FileOperation::Read, FileOperation::Other] {
+            let item = file_obs("2", r"C:\Windows\System32\config\SAM", operation);
+            assert!(match_protected_file_change(&item).is_none());
+        }
+        let benign = file_obs("3", r"C:\Users\j.doe\notes.txt", FileOperation::Write);
+        assert!(match_protected_file_change(&benign).is_none());
+
+        for mutate in [
+            |item: &mut FileObservation| item.host = " ".to_string(),
+            |item: &mut FileObservation| item.account = "".to_string(),
+            |item: &mut FileObservation| item.path = "  ".to_string(),
+            |item: &mut FileObservation| item.path = r"C:\Windows\System32\config\SAMX".to_string(),
+        ] {
+            let mut item = file_obs("4", r"C:\Windows\System32\config\SAM", FileOperation::Write);
+            mutate(&mut item);
+            assert!(match_protected_file_change(&item).is_none());
+        }
+    }
+
+    #[test]
+    fn elevation_chain_matches_same_process_within_ten_minutes() {
+        let file = file_obs(
+            "10",
+            r"C:\Windows\System32\config\SAM",
+            FileOperation::Write,
+        );
+        let mut elevated = process(
+            "20",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        );
+        elevated.host = "lab-win-01".to_string();
+        elevated.account = "J.DOE".to_string();
+        elevated.pid = Some(10768);
+        elevated.occurred_at = at("2026-12-22T11:52:00Z");
+        elevated.effective_user = None;
+
+        let matched = match_elevation_to_protected_file(&file, &[elevated.clone()]).unwrap();
+        assert_eq!(matched.rule, ELEVATION_TO_PROTECTED_FILE);
+        assert_eq!(matched.precursor.record_id, "20");
+        assert_eq!(matched.window_start, at("2026-12-22T11:52:00Z"));
+        assert_eq!(matched.window_end, at("2026-12-22T12:00:00Z"));
+        assert_eq!(matched.marker, "windows/system32/config/sam");
+
+        // Exactly ten minutes before is inside the inclusive window.
+        let mut boundary = elevated.clone();
+        boundary.occurred_at = at("2026-12-22T11:50:00Z");
+        assert!(match_elevation_to_protected_file(&file, &[boundary]).is_some());
+
+        // Older than ten minutes, after the file, non-elevated or different process do not match.
+        let mut too_old = elevated.clone();
+        too_old.occurred_at = at("2026-12-22T11:49:59Z");
+        assert!(match_elevation_to_protected_file(&file, &[too_old]).is_none());
+
+        let mut after = elevated.clone();
+        after.occurred_at = at("2026-12-22T12:00:01Z");
+        assert!(match_elevation_to_protected_file(&file, &[after]).is_none());
+
+        let mut limited = elevated.clone();
+        limited.elevated = Some(false);
+        assert!(match_elevation_to_protected_file(&file, &[limited]).is_none());
+
+        let mut different_pid = elevated.clone();
+        different_pid.pid = Some(9999);
+        assert!(match_elevation_to_protected_file(&file, &[different_pid]).is_none());
+
+        let mut different_host = elevated.clone();
+        different_host.host = "lab-win-02".to_string();
+        assert!(match_elevation_to_protected_file(&file, &[different_host]).is_none());
+    }
+
+    #[test]
+    fn elevation_chain_falls_back_to_process_name_and_picks_most_recent() {
+        let mut file = file_obs(
+            "11",
+            r"C:\Windows\System32\config\SAM",
+            FileOperation::Delete,
+        );
+        file.pid = None;
+        let mut older = process("21", r"C:\Windows\System32\cmd.exe");
+        older.host = "lab-win-01".to_string();
+        older.account = "j.doe".to_string();
+        older.pid = None;
+        older.effective_user = None;
+        older.occurred_at = at("2026-12-22T11:40:00Z");
+        let mut newer = older.clone();
+        newer.record_id = "22".to_string();
+        newer.occurred_at = at("2026-12-22T11:55:00Z");
+        file.process_name = Some("cmd.exe".to_string());
+
+        let matched =
+            match_elevation_to_protected_file(&file, &[older.clone(), newer.clone()]).unwrap();
+        assert_eq!(matched.precursor.record_id, "22");
+        assert_eq!(matched.window_start, at("2026-12-22T11:55:00Z"));
+
+        // Root effective_user counts as elevated for Linux sudo events.
+        let mut root = process("23", "bash");
+        root.host = "lab-win-01".to_string();
+        root.account = "j.doe".to_string();
+        root.pid = None;
+        root.elevated = None;
+        root.effective_user = Some("ROOT".to_string());
+        root.occurred_at = at("2026-12-22T11:58:00Z");
+        file.process_name = Some("bash".to_string());
+        let matched = match_elevation_to_protected_file(&file, &[root]).unwrap();
+        assert_eq!(matched.precursor.record_id, "23");
+    }
+
+    #[test]
+    fn file_scores_and_fingerprint_include_version_and_chain_corroboration() {
+        let plain = score_protected_file_change(false, 0);
+        assert_eq!(plain.base_rule_impact, 50);
+        assert_eq!(plain.corroboration, 0);
+        assert_eq!(plain.total, 50);
+        assert_eq!(plain.level, RiskLevel::Medium);
+
+        let chained = score_protected_file_change(true, 0);
+        assert_eq!(chained.base_rule_impact, 50);
+        assert_eq!(chained.corroboration, 15);
+        assert_eq!(chained.total, 65);
+        assert_eq!(chained.level, RiskLevel::High);
+        assert_eq!(score_protected_file_change(true, 40).total, 100);
+        assert_eq!(
+            score_protected_file_change(true, 40).level,
+            RiskLevel::Critical
+        );
+
+        let item = file_obs("record-1", "/etc/shadow", FileOperation::Write);
+        let fingerprint = file_alert_fingerprint(&PROTECTED_FILE_CHANGE, &item);
+        assert_eq!(fingerprint, "protected_file_change:v1.0.0:demo-1:record-1");
+        assert_ne!(
+            fingerprint,
+            file_alert_fingerprint(&ELEVATION_TO_PROTECTED_FILE, &item)
+        );
+        let mut versioned = PROTECTED_FILE_CHANGE;
+        versioned.version = "1.1.0";
+        assert_ne!(fingerprint, file_alert_fingerprint(&versioned, &item));
     }
 }

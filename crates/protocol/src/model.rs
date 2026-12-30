@@ -189,7 +189,7 @@ pub struct ProcessFields {
 
 /// Coarse classification of a file operation derived from the source access
 /// mask. Unknown combinations stay `Other` instead of being guessed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileOperation {
     Read,
