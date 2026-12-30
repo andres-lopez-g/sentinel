@@ -1,6 +1,6 @@
-# Linux alpha (`0.1.0-alpha.3`)
+# Linux alpha (`0.1.0-alpha.4`)
 
-This page defines the functional scope, prerequisites, verification evidence, security rules and known limits of the Linux single-host alpha. It builds on the local-only model in [LOCAL_PROFILE.md](LOCAL_PROFILE.md): one machine, one SQLite spool, one loopback interface and no central server. The release line is `0.1.0-alpha.3`; `/api/v1/health` reports the crate version compiled into the API binary (`0.1.0-alpha.3`).
+This page defines the functional scope, prerequisites, verification evidence, security rules and known limits of the Linux single-host alpha. It builds on the local-only model in [LOCAL_PROFILE.md](LOCAL_PROFILE.md): one machine, one SQLite spool, one loopback interface and no central server. The release line is `0.1.0-alpha.4`; `/api/v1/health` reports the crate version compiled into the API binary (`0.1.0-alpha.4`).
 
 ## Scope
 
@@ -129,7 +129,7 @@ For a hosted install, follow [packaging/systemd/README.md](../packaging/systemd/
 
 ## Verification evidence
 
-Increment evidence **2026-12-30** (Windows 4663 protected-file/elevation chain, base commit on `feat/protected-file-detection`): host CachyOS x86_64, `rustc 1.101.0` / `cargo 1.101.0`, Linux release binaries built with `CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-win4688-release-target`.
+Increment evidence **2026-12-30** for `0.1.0-alpha.4` (Windows 4663 protected-file/elevation chain, base commit on `feat/protected-file-detection`): host CachyOS x86_64, `rustc 1.101.0` / `cargo 1.101.0`, Linux release binaries built with `CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-win4688-release-target`.
 
 | Check | Result |
 | --- | --- |
@@ -288,7 +288,7 @@ The live run confirmed that `logger -t sshd` writes `SYSLOG_IDENTIFIER=sshd` to 
 
 ### Native Rune UI verification
 
-`apps/ui` is a separate Cargo workspace (`sentinel-ui 0.1.0-alpha.3`) pinned to Rune revision
+`apps/ui` is a separate Cargo workspace (`sentinel-ui 0.1.0-alpha.4`) pinned to Rune revision
 `7f40006c050642790dcbb3131b7b3709561e350b`. The following was executed on the same Linux host
 using `CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-rune-ui-app-target` for the UI workspace and
 `CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-rune-ui-target` for the root binaries:
@@ -299,7 +299,7 @@ cargo clippy --manifest-path apps/ui/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path apps/ui/Cargo.toml
 
 # CLI without opening a window or reading the token
-target/debug/sentinel-ui --version   # sentinel-ui 0.1.0-alpha.3
+target/debug/sentinel-ui --version   # sentinel-ui 0.1.0-alpha.4
 target/debug/sentinel-ui --list-scenes
 for scene in dashboard incident events event-detail suppressions degraded token connection-error; do
   target/debug/sentinel-ui --snap "/tmp/opencode/rune-ui-shots/${scene}-1440.png" --scene "$scene" --size 1440x900

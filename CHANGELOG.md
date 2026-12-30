@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This is an early pre-release: interfaces, storage and operational guidance may
 change before `0.1.0`.
 
-## [Unreleased]
+## [0.1.0-alpha.4] - 2026-12-30
 
 ### Added
 
