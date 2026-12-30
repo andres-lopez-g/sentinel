@@ -158,6 +158,7 @@ pub fn alert_role_label(value: &str) -> &'static str {
     match value {
         "trigger" => "Disparador",
         "failure" => "Fallo previo",
+        "precursor" => "Precursor",
         _ => "Evidencia",
     }
 }
