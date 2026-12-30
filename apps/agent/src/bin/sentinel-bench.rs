@@ -300,6 +300,7 @@ impl SyntheticGenerator {
                 logon_type: Some(logon_type),
             },
             process: None,
+            file: None,
             sentinel: SentinelFields {
                 source: source_name.to_string(),
                 provider: provider.to_string(),

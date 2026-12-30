@@ -895,6 +895,7 @@ fn linux_event(
             logon_type: Some(LogonType::NETWORK),
         },
         process: None,
+        file: None,
         sentinel: SentinelFields {
             source: "linux.journal".to_string(),
             provider: "sshd".to_string(),
@@ -1627,6 +1628,7 @@ fn process_event(
         },
         source: SourceFields::default(),
         process,
+        file: None,
         sentinel: SentinelFields {
             source: "linux.journal".to_string(),
             provider: "sudo".to_string(),

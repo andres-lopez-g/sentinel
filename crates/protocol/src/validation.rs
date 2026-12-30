@@ -30,11 +30,18 @@ pub fn validate(event: &NormalizedEvent) -> Result<(), ValidationError> {
             .event
             .category
             .contains(&EventCategory::Authentication)
-            || event.event.category.contains(&EventCategory::Process))
+            || event.event.category.contains(&EventCategory::Process)
+            || event.event.category.contains(&EventCategory::File))
     {
         return Err(ValidationError::MissingCategory);
     }
     if event.process.is_some() && !event.event.category.contains(&EventCategory::Process) {
+        return Err(ValidationError::MissingCategory);
+    }
+    if event.event.category.contains(&EventCategory::File) && event.file.is_none() {
+        return Err(ValidationError::MissingField("file"));
+    }
+    if event.file.is_some() && !event.event.category.contains(&EventCategory::File) {
         return Err(ValidationError::MissingCategory);
     }
     if event.event.category.len() > Limit::MaxCategories as usize {
@@ -57,6 +64,10 @@ pub fn validate(event: &NormalizedEvent) -> Result<(), ValidationError> {
         validate_optional_string("process.command_line", process.command_line.as_deref())?;
         validate_optional_string("process.parent_name", process.parent_name.as_deref())?;
         validate_optional_string("process.effective_user", process.effective_user.as_deref())?;
+    }
+    if let Some(file) = &event.file {
+        validate_optional_string("file.path", file.path.as_deref())?;
+        validate_optional_string("file.process_name", file.process_name.as_deref())?;
     }
 
     required("sentinel.source", &event.sentinel.source)?;

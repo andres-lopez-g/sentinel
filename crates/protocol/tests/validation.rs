@@ -1,5 +1,7 @@
 use sentinel_protocol::validation::{clean_optional, validate, Limit};
-use sentinel_protocol::{parse_event_xml, ParseError, ProcessFields, ValidationError};
+use sentinel_protocol::{
+    parse_event_xml, FileFields, FileOperation, ParseError, ProcessFields, ValidationError,
+};
 
 fn event() -> sentinel_protocol::NormalizedEvent {
     let xml = std::fs::read_to_string(format!(
@@ -136,5 +138,51 @@ fn process_category_events_validate_and_process_limits_hold() {
     assert_eq!(
         validate(&empty_category),
         Err(ValidationError::MissingCategory)
+    );
+}
+
+#[test]
+fn file_category_events_validate_and_file_limits_hold() {
+    let mut file_event = event();
+    file_event.event.category = vec![sentinel_protocol::EventCategory::File];
+    file_event.file = Some(FileFields {
+        path: Some("C:\\Windows\\System32\\config\\SAM".to_string()),
+        operation: Some(FileOperation::Write),
+        process_name: Some("powershell.exe".to_string()),
+        pid: Some(10768),
+    });
+    assert_eq!(validate(&file_event), Ok(()));
+
+    let mut without_file = file_event.clone();
+    without_file.file = None;
+    assert_eq!(
+        validate(&without_file),
+        Err(ValidationError::MissingField("file"))
+    );
+
+    let mut wrong_category = file_event.clone();
+    wrong_category.event.category = vec![sentinel_protocol::EventCategory::Authentication];
+    assert_eq!(
+        validate(&wrong_category),
+        Err(ValidationError::MissingCategory)
+    );
+
+    let mut long_path = file_event.clone();
+    long_path.file.as_mut().unwrap().path = Some("a".repeat(Limit::MaxStringBytes as usize + 1));
+    assert_eq!(
+        validate(&long_path),
+        Err(ValidationError::TooLong {
+            field: "file.path",
+            limit: Limit::MaxStringBytes as usize
+        })
+    );
+
+    let mut placeholder = file_event;
+    placeholder.file.as_mut().unwrap().process_name = Some("-".to_string());
+    assert_eq!(
+        validate(&placeholder),
+        Err(ValidationError::Placeholder {
+            field: "file.process_name"
+        })
     );
 }
