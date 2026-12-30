@@ -2554,9 +2554,7 @@ fn protected_file_rule_suppression_is_scoped_and_audited() {
     admit_normalized(&mut store, &file, now + Duration::seconds(1));
     assert!(store.alerts(None, 50).unwrap().is_empty());
     assert!(store.audit_count().unwrap() > audit_before);
-    assert!(store
-        .audit_count()
-        .is_ok_and(|count| count >= audit_before + 1));
+    assert!(store.audit_count().is_ok_and(|count| count > audit_before));
 }
 
 #[test]
