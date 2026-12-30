@@ -129,6 +129,22 @@ For a hosted install, follow [packaging/systemd/README.md](../packaging/systemd/
 
 ## Verification evidence
 
+Increment evidence **2026-12-30** (Windows 4663 protected-file/elevation chain, base commit on `feat/protected-file-detection`): host CachyOS x86_64, `rustc 1.101.0` / `cargo 1.101.0`, Linux release binaries built with `CARGO_TARGET_DIR=/home/andresl/.cache/sentinel-win4688-release-target`.
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Pass |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Pass (only pre-existing manifest unused-dependency warnings) |
+| `cargo test --workspace --all-targets` | Pass (protocol/windows-source/detection/agent-core/API/agent tests including 4663 parser, protected-path matching, elevation-file chain, legacy evidence-role migration and `--win-file-demo` replay) |
+| `python3 tools/check_docs.py` | Pass (23 documents, links and JSON examples) |
+| `node --check apps/web/app.js` and `bash -n scripts/linux-alpha-smoke.sh` | Pass |
+| `cargo fmt --manifest-path apps/ui/Cargo.toml -- --check` | Pass |
+| `cargo clippy --manifest-path apps/ui/Cargo.toml --all-targets --locked -- -D warnings` | Pass |
+| `cargo test --manifest-path apps/ui/Cargo.toml --locked` (with shared `CARGO_TARGET_DIR`) | Pass |
+| `SENTINEL_BIN_DIR=.../release ./scripts/linux-alpha-smoke.sh` | `SMOKE OK`, including `--win-file-demo` output `admitted=9 facts=9 alerts=5 incidents=1` and SQLite assertion of one `filesystem` incident, four `protected_file_change` alerts, one `elevation_to_protected_file` alert (65 high, `precursor`+`trigger` evidence) |
+
+`--live-journal` was not rerun in this increment; Windows 4663/4688 live audit-policy verification on a clean VM remains pending, and the `4663` fixture/demo is synthetic.
+
 Evidence date: **2026-12-22**. Machine: host `cachyos-x8664`, CachyOS (Arch-derived) x86_64, kernel `7.3.9-1-cachyos`, user `uid=1000` without root, `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1`. Base commit `eebc50e`; release binaries were built with:
 
 ```bash
