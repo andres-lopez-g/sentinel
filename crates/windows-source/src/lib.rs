@@ -18,8 +18,8 @@ pub use native::{EventLogSource, RenderedEvent, SourceError};
 pub const SECURITY_CHANNEL: &str = "Security";
 /// Provider required for the security events in scope.
 pub const SECURITY_PROVIDER: &str = "Microsoft-Windows-Security-Auditing";
-/// Event IDs admitted by the collector (logons and process creation).
-pub const ELIGIBLE_CODES: [&str; 3] = ["4624", "4625", "4688"];
+/// Event IDs admitted by the collector (logons, process creation and file access).
+pub const ELIGIBLE_CODES: [&str; 4] = ["4624", "4625", "4688", "4663"];
 /// Source-side filter matching the provider and eligible event codes.
 pub const EVENT_QUERY: &str =
-    "*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4624 or EventID=4625 or EventID=4688)]]";
+    "*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4624 or EventID=4625 or EventID=4688 or EventID=4663)]]";

@@ -11,6 +11,39 @@ change before `0.1.0`.
 
 ### Added
 
+- **Windows 4663 file telemetry and protected-file rules**: `crates/protocol`
+  now parses Security channel 4663 file-access XML into normalized `file`
+  events (code `4663`, outcome `success`, category `["file"]`,
+  `sentinel.source` `windows.security`). It maps SubjectUserName/
+  SubjectUserSid to `user.name`/`user.id`, ObjectName to `file.path`,
+  AccessList/AccessMask to a coarse `file.operation` (`read`, `write`,
+  `delete`, `permissions`, `ownership`, `other` with modifying precedence),
+  ProcessName basename to `file.process_name` and hex ProcessId to
+  `file.pid`; non-`File`/`Directory` object types are rejected. The v1 event
+  model gains an optional `file` object and `EventCategory::File` (omitted
+  when absent; existing events are unchanged). `crates/windows-source`
+  subscribes to `4663` alongside `4624`/`4625`/`4688`.
+- **Protected-file and elevation-file chain rules**: `protected_file_change`
+  v1.0.0 (family `filesystem`, base 50, medium) alerts on modifying
+  operations over 32 compiled protected path markers (Windows SAM/SECURITY/
+  SYSTEM/DEFAULT/BCD hives, NTDS, hosts/lmhosts, scheduled tasks, Startup
+  folder, accessibility binaries, win.ini; Linux shadow/sudoers/sshd_config/
+  authorized_keys/cron/systemd/pam/ld.so.preload/rc.local/hosts).
+  `elevation_to_protected_file` v1.0.0 (family `filesystem`, base 50 +
+  corroboration 15 = 65 high) links a preceding elevated process (Windows
+  4688 or Linux sudo `1003`, matching PID or normalized process name, same
+  host/account, inclusive 10-minute window) as `precursor` evidence. Evidence
+  roles now include `precursor` (older databases migrate automatically), and
+  late-arriving process events re-evaluate later file facts.
+- **Windows file replay demo**: `sentinel-replay --win-file-demo` generates
+  9 synthetic Windows XML records (3 `4688` + 6 `4663`) on `lab-win-01`,
+  producing `admitted=9 facts=9 alerts=5 incidents=1` with one high
+  `filesystem` incident (four `protected_file_change` medium alerts plus one
+  `elevation_to_protected_file` high alert with `trigger` + `precursor`
+  evidence).
+- **UI 4663 filter and precursor label**: the embedded web explorer and native
+  Rune console add a `4663` code filter and label the `precursor` evidence
+  role.
 - **Windows 4688 process telemetry**: `crates/protocol` now parses Security
   channel 4688 process-creation XML into normalized `process` events (code
   `4688`, outcome `success`, category `["process"]`). It maps SubjectUserName/
@@ -32,11 +65,13 @@ change before `0.1.0`.
 
 ### Limitations
 
-- Windows 4688 parsing and replay are covered by synthetic fixtures and tests;
-  real audit-policy collection, clean-VM verification, service packaging and
-  token ACL hardening remain pending. Process telemetry still has no runtime
-  command list/role profiles, arguments/destinations, 4689 termination,
-  auditd/eBPF or process-network correlation.
+- Windows 4663/4688 parsing and replay are covered by synthetic fixtures and
+  tests; real audit-policy collection (including `Audit File System` plus
+  object SACLs for 4663), clean-VM verification, service packaging and token ACL
+  hardening remain pending. Linux file telemetry (auditd/eBPF) is not
+  implemented; protected paths are compiled constants, not a runtime rule file.
+  Process/file telemetry still has no runtime command list/role profiles,
+  arguments/destinations, 4689 termination or process-network correlation.
 
 ## [0.1.0-alpha.3] - 2026-12-24
 

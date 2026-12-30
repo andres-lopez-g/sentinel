@@ -218,6 +218,62 @@ for expected in "admitted=7" "facts=7" "failed=0" "alerts=3" "incidents=1"; do
 done
 ok "win exec demo replay: admitted=7 facts=7 alerts=3 incidents=1"
 
+step "Replaying synthetic Windows 4663 protected-file demo"
+WIN_FILE_REPLAY_OUT="$("$BIN_DIR/sentinel-replay" --win-file-demo --database "$TMP_DIR/win-file-demo.db" --generation smoke-win-file)" ||
+  fail "sentinel-replay --win-file-demo failed"
+echo "$WIN_FILE_REPLAY_OUT"
+for expected in "admitted=9" "facts=9" "failed=0" "alerts=5" "incidents=1"; do
+  if ! grep -q -- "$expected" <<<"$WIN_FILE_REPLAY_OUT"; then
+    fail "win file replay output is missing '$expected'"
+  fi
+done
+check_python "win file demo creates one filesystem incident with chain evidence and precursor role"   "$TMP_DIR/win-file-demo.db" <<'PY'
+import sqlite3
+import sys
+
+connection = sqlite3.connect(sys.argv[1])
+try:
+    codes = dict(
+        connection.execute(
+            "SELECT code, COUNT(*) FROM fact GROUP BY code ORDER BY code"
+        ).fetchall()
+    )
+    assert codes == {"4663": 6, "4688": 3}, codes
+    incidents = connection.execute(
+        "SELECT rule_family, host, account, severity, max_risk_score "
+        "FROM incident"
+    ).fetchall()
+    assert incidents == [("filesystem", "lab-win-01", "j.doe", "high", 65)], incidents
+    assert connection.execute("SELECT COUNT(*) FROM alert").fetchone()[0] == 5
+    alerts = dict(
+        connection.execute(
+            "SELECT rule_id, COUNT(*) FROM alert GROUP BY rule_id"
+        ).fetchall()
+    )
+    assert alerts == {
+        "protected_file_change": 4,
+        "elevation_to_protected_file": 1,
+    }, alerts
+    chain_id = connection.execute(
+        "SELECT id FROM alert WHERE rule_id = 'elevation_to_protected_file'"
+    ).fetchone()[0]
+    evidence = connection.execute(
+        "SELECT role, generation, record_id FROM alert_evidence "
+        "WHERE alert_id = ? ORDER BY role",
+        (chain_id,),
+    ).fetchall()
+    assert len(evidence) == 2, evidence
+    assert [role for role, _, _ in evidence] == ["precursor", "trigger"], evidence
+    suppressed = connection.execute(
+        "SELECT COUNT(*) FROM alert WHERE rule_id = 'elevation_to_protected_file' "
+        "AND risk_score = 65 AND matched_count = 2 AND source_ip = ''"
+    ).fetchone()[0]
+    assert suppressed == 1, suppressed
+finally:
+    connection.close()
+PY
+ok "win file demo replay: admitted=9 facts=9 alerts=5 incidents=1"
+
 # ---------------------------------------------------------------------------
 # 2. Loopback API and explorer against the demo database
 # ---------------------------------------------------------------------------

@@ -8,9 +8,9 @@ use sentinel_agent_core::{
 };
 use sentinel_protocol::model::HostOs;
 use sentinel_protocol::{
-    parse_event_xml, EventCategory, EventFields, EventKind, HostFields, LogonType, NormalizedEvent,
-    OsType, Outcome, ProcessFields, SentinelFields, SourceFields, UserFields, PARSER_VERSION,
-    SCHEMA_VERSION,
+    parse_event_xml, EventCategory, EventFields, EventKind, FileFields, FileOperation, HostFields,
+    LogonType, NormalizedEvent, OsType, Outcome, ProcessFields, SentinelFields, SourceFields,
+    UserFields, PARSER_VERSION, SCHEMA_VERSION,
 };
 
 struct TempDb {
@@ -895,6 +895,7 @@ fn linux_event(
             logon_type: Some(LogonType::NETWORK),
         },
         process: None,
+        file: None,
         sentinel: SentinelFields {
             source: "linux.journal".to_string(),
             provider: "sshd".to_string(),
@@ -1627,6 +1628,7 @@ fn process_event(
         },
         source: SourceFields::default(),
         process,
+        file: None,
         sentinel: SentinelFields {
             source: "linux.journal".to_string(),
             provider: "sudo".to_string(),
@@ -2099,4 +2101,592 @@ fn windows_4688_process_creation_feeds_sensitive_execution_rule() {
     assert_eq!(incidents[0].severity, RiskLevel::High);
     assert_eq!(incidents[0].risk_score, 65);
     assert_eq!(incidents[0].alert_count, 2);
+}
+
+static NEXT_FILE_EVENT: AtomicU64 = AtomicU64::new(1);
+
+#[allow(clippy::too_many_arguments)]
+fn file_event(
+    record_id: &str,
+    occurred: DateTime<Utc>,
+    host: &str,
+    user: &str,
+    path: &str,
+    operation: FileOperation,
+    process_name: Option<&str>,
+    pid: Option<u32>,
+    generation: &str,
+) -> NormalizedEvent {
+    let sequence = NEXT_FILE_EVENT.fetch_add(1, Ordering::Relaxed);
+    NormalizedEvent {
+        schema_version: SCHEMA_VERSION,
+        timestamp: occurred,
+        event: EventFields {
+            id: format!("00000000-0000-5000-9000-{sequence:012}")
+                .parse()
+                .unwrap(),
+            kind: EventKind::Event,
+            category: vec![EventCategory::File],
+            code: "4663".to_string(),
+            outcome: Outcome::Success,
+        },
+        host: HostFields {
+            name: host.to_string(),
+            os: HostOs {
+                os_type: OsType::Windows,
+            },
+        },
+        user: UserFields {
+            name: Some(user.to_string()),
+            id: None,
+        },
+        source: SourceFields::default(),
+        process: None,
+        file: Some(FileFields {
+            path: Some(path.to_string()),
+            operation: Some(operation),
+            process_name: process_name.map(str::to_string),
+            pid,
+        }),
+        sentinel: SentinelFields {
+            source: "windows.security".to_string(),
+            provider: "Microsoft-Windows-Security-Auditing".to_string(),
+            record_id: record_id.to_string(),
+            source_generation: generation.to_string(),
+            parser_version: PARSER_VERSION.to_string(),
+        },
+    }
+}
+
+fn admit_normalized(
+    store: &mut Store,
+    event: &NormalizedEvent,
+    received: DateTime<Utc>,
+) -> Admission {
+    let raw = serde_json::to_string(event).unwrap();
+    store.admit(event, &raw, received).unwrap()
+}
+
+#[test]
+fn protected_file_change_creates_medium_alert_and_is_idempotent() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let occurred = at("2026-12-22T12:00:00Z");
+    let event = file_event(
+        "7001",
+        occurred,
+        "lab-win-01",
+        "j.doe",
+        r"C:\Windows\System32\config\SAM",
+        FileOperation::Write,
+        Some("powershell.exe"),
+        Some(10768),
+        "win-file-1",
+    );
+    assert_eq!(
+        admit_normalized(&mut store, &event, occurred + Duration::seconds(1)),
+        Admission::Inserted
+    );
+    assert_eq!(
+        admit_normalized(&mut store, &event, occurred + Duration::seconds(2)),
+        Admission::Duplicate
+    );
+
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 1);
+    let alert = &alerts[0];
+    assert_eq!(alert.rule_id, "protected_file_change");
+    assert_eq!(alert.rule_family, "filesystem");
+    assert_eq!(
+        alert.fingerprint,
+        "protected_file_change:v1.0.0:win-file-1:7001"
+    );
+    assert_eq!(alert.host, "lab-win-01");
+    assert_eq!(alert.account, "j.doe");
+    assert_eq!(alert.source_ip, "");
+    assert_eq!(alert.trigger_generation, "win-file-1");
+    assert_eq!(alert.trigger_record_id, "7001");
+    assert_eq!(alert.risk_score, 50);
+    assert_eq!(alert.risk_level, RiskLevel::Medium);
+    assert_eq!(alert.score.base_rule_impact, 50);
+    assert_eq!(alert.score.corroboration, 0);
+    assert_eq!(alert.matched_count, 1);
+    assert_eq!(alert.window_start, occurred);
+    assert_eq!(alert.window_end, occurred);
+
+    let detail = store.alert_detail(alert.id).unwrap().unwrap();
+    assert_eq!(detail.evidence.len(), 1);
+    assert_eq!(detail.evidence[0].role, "trigger");
+    assert_eq!(detail.evidence[0].generation, "win-file-1");
+    assert_eq!(detail.evidence[0].record_id, "7001");
+
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].rule_family, "filesystem");
+    assert_eq!(incidents[0].severity, RiskLevel::Medium);
+    assert_eq!(incidents[0].risk_score, 50);
+    assert_eq!(incidents[0].alert_count, 1);
+}
+
+#[test]
+fn read_non_protected_and_unknown_file_operations_do_not_alert() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let base = at("2026-12-22T12:00:00Z");
+    let cases = [
+        (
+            "7101",
+            r"C:\Windows\System32\config\SAM",
+            FileOperation::Read,
+        ),
+        (
+            "7102",
+            r"C:\Windows\System32\config\SAM",
+            FileOperation::Other,
+        ),
+        (
+            "7103",
+            r"C:\Users\j.doe\Documents\notes.txt",
+            FileOperation::Write,
+        ),
+        ("7104", "/etc/shadow-", FileOperation::Write),
+    ];
+    for (index, (record_id, path, operation)) in cases.into_iter().enumerate() {
+        let event = file_event(
+            record_id,
+            base + Duration::seconds(index as i64),
+            "lab-win-01",
+            "j.doe",
+            path,
+            operation,
+            Some("notepad.exe"),
+            Some(100),
+            "win-file-1",
+        );
+        admit_normalized(
+            &mut store,
+            &event,
+            base + Duration::seconds(index as i64 + 1),
+        );
+    }
+    assert!(store.alerts(None, 50).unwrap().is_empty());
+    assert!(store.incidents(50).unwrap().is_empty());
+}
+
+#[test]
+fn elevated_process_then_protected_file_creates_chain_alert_in_same_incident() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let process_time = at("2026-12-22T11:55:00Z");
+    let file_time = at("2026-12-22T12:00:00Z");
+    let process = process_event(
+        "3001",
+        process_time,
+        "edge-01",
+        "andresl",
+        Some(process_fields(
+            Some("bash"),
+            Some("/usr/bin/bash"),
+            Some(true),
+            Some("root"),
+        )),
+    );
+    admit_process(&mut store, &process, process_time + Duration::seconds(1));
+
+    let file = file_event(
+        "7002",
+        file_time,
+        "edge-01",
+        "andresl",
+        "/etc/shadow",
+        FileOperation::Write,
+        Some("bash"),
+        Some(2000),
+        "linux-file-1",
+    );
+    assert_eq!(
+        admit_normalized(&mut store, &file, file_time + Duration::seconds(1)),
+        Admission::Inserted
+    );
+    assert_eq!(
+        admit_normalized(&mut store, &file, file_time + Duration::seconds(2)),
+        Admission::Duplicate
+    );
+
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 2);
+    let standalone = alerts
+        .iter()
+        .find(|alert| alert.rule_id == "protected_file_change")
+        .unwrap();
+    assert_eq!(standalone.risk_score, 50);
+    assert_eq!(standalone.risk_level, RiskLevel::Medium);
+    assert_eq!(standalone.matched_count, 1);
+
+    let chain = alerts
+        .iter()
+        .find(|alert| alert.rule_id == "elevation_to_protected_file")
+        .unwrap();
+    assert_eq!(chain.rule_family, "filesystem");
+    assert_eq!(
+        chain.fingerprint,
+        "elevation_to_protected_file:v1.0.0:linux-file-1:7002"
+    );
+    assert_eq!(chain.risk_score, 65);
+    assert_eq!(chain.risk_level, RiskLevel::High);
+    assert_eq!(chain.score.base_rule_impact, 50);
+    assert_eq!(chain.score.corroboration, 15);
+    assert_eq!(chain.matched_count, 2);
+    assert_eq!(chain.window_start, process_time);
+    assert_eq!(chain.window_end, file_time);
+    assert_eq!(chain.incident_id, standalone.incident_id);
+
+    let detail = store.alert_detail(chain.id).unwrap().unwrap();
+    assert_eq!(detail.evidence.len(), 2);
+    let trigger = detail
+        .evidence
+        .iter()
+        .find(|item| item.role == "trigger")
+        .unwrap();
+    assert_eq!(trigger.generation, "linux-file-1");
+    assert_eq!(trigger.record_id, "7002");
+    let precursor = detail
+        .evidence
+        .iter()
+        .find(|item| item.role == "precursor")
+        .unwrap();
+    assert_eq!(precursor.generation, "linux-1");
+    assert_eq!(precursor.record_id, "3001");
+    assert_eq!(precursor.occurred_at, process_time);
+
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].rule_family, "filesystem");
+    assert_eq!(incidents[0].severity, RiskLevel::High);
+    assert_eq!(incidents[0].risk_score, 65);
+    assert_eq!(incidents[0].alert_count, 2);
+}
+
+#[test]
+fn out_of_order_process_re_evaluates_existing_file_event_and_links_chain() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let process_time = at("2026-12-22T11:55:00Z");
+    let file_time = at("2026-12-22T12:00:00Z");
+    let file = file_event(
+        "7003",
+        file_time,
+        "edge-01",
+        "andresl",
+        "/etc/sudoers",
+        FileOperation::Permissions,
+        Some("bash"),
+        Some(2000),
+        "linux-file-1",
+    );
+    admit_normalized(&mut store, &file, file_time + Duration::seconds(1));
+    assert_eq!(store.alerts(None, 50).unwrap().len(), 1);
+
+    let process = process_event(
+        "3002",
+        process_time,
+        "edge-01",
+        "andresl",
+        Some(process_fields(
+            Some("bash"),
+            Some("/usr/bin/bash"),
+            Some(true),
+            Some("root"),
+        )),
+    );
+    admit_process(&mut store, &process, file_time + Duration::seconds(5));
+
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 2);
+    let chain = alerts
+        .iter()
+        .find(|alert| alert.rule_id == "elevation_to_protected_file")
+        .unwrap();
+    assert_eq!(chain.risk_score, 65);
+    assert_eq!(chain.risk_level, RiskLevel::High);
+    assert_eq!(chain.matched_count, 2);
+    let detail = store.alert_detail(chain.id).unwrap().unwrap();
+    assert!(detail
+        .evidence
+        .iter()
+        .any(|item| item.role == "precursor" && item.record_id == "3002"));
+
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].alert_count, 2);
+    assert_eq!(incidents[0].severity, RiskLevel::High);
+}
+
+#[test]
+fn chain_requires_elevated_same_process_within_window() {
+    struct Case {
+        label: &'static str,
+        process_time: DateTime<Utc>,
+        elevated: bool,
+        effective_user: &'static str,
+        process_name: &'static str,
+        file_name: &'static str,
+        file_pid: Option<u32>,
+    }
+    let cases = [
+        Case {
+            label: "non-elevated",
+            process_time: at("2026-12-22T11:55:00Z"),
+            elevated: false,
+            effective_user: "andresl",
+            process_name: "bash",
+            file_name: "bash",
+            file_pid: Some(2000),
+        },
+        Case {
+            label: "different-pid",
+            process_time: at("2026-12-22T11:55:00Z"),
+            elevated: true,
+            effective_user: "root",
+            process_name: "bash",
+            file_name: "bash",
+            file_pid: Some(9999),
+        },
+        Case {
+            label: "different-name",
+            process_time: at("2026-12-22T11:55:00Z"),
+            elevated: true,
+            effective_user: "root",
+            process_name: "zsh",
+            file_name: "bash",
+            file_pid: None,
+        },
+        Case {
+            label: "too-old",
+            process_time: at("2026-12-22T11:49:59Z"),
+            elevated: true,
+            effective_user: "root",
+            process_name: "bash",
+            file_name: "bash",
+            file_pid: Some(2000),
+        },
+        Case {
+            label: "after-file",
+            process_time: at("2026-12-22T12:00:01Z"),
+            elevated: true,
+            effective_user: "root",
+            process_name: "bash",
+            file_name: "bash",
+            file_pid: Some(2000),
+        },
+    ];
+    for case in cases {
+        let db = TempDb::new();
+        let mut store = Store::open(&db.path).unwrap();
+        let file_time = at("2026-12-22T12:00:00Z");
+        let executable = format!("/usr/bin/{}", case.process_name);
+        let process = process_event(
+            "3100",
+            case.process_time,
+            "edge-01",
+            "andresl",
+            Some(process_fields(
+                Some(case.process_name),
+                Some(&executable),
+                Some(case.elevated),
+                Some(case.effective_user),
+            )),
+        );
+        admit_process(
+            &mut store,
+            &process,
+            case.process_time + Duration::seconds(1),
+        );
+        let file = file_event(
+            "7010",
+            file_time,
+            "edge-01",
+            "andresl",
+            "/etc/shadow",
+            FileOperation::Write,
+            Some(case.file_name),
+            case.file_pid,
+            "linux-file-1",
+        );
+        admit_normalized(&mut store, &file, file_time + Duration::seconds(1));
+        let alerts = store.alerts(None, 50).unwrap();
+        assert_eq!(alerts.len(), 1, "{}", case.label);
+        assert_eq!(alerts[0].rule_id, "protected_file_change", "{}", case.label);
+        assert_eq!(alerts[0].risk_score, 50, "{}", case.label);
+    }
+}
+
+#[test]
+fn protected_file_rule_suppression_is_scoped_and_audited() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let now = at("2026-12-22T12:00:00Z");
+    store
+        .create_suppression(
+            NewSuppression {
+                rule_id: "protected_file_change".to_string(),
+                host: Some("lab-win-01".to_string()),
+                account: Some("j.doe".to_string()),
+                reason: "mantenimiento".to_string(),
+                created_by: "analista".to_string(),
+                expires_at: now + Duration::hours(1),
+            },
+            now,
+        )
+        .unwrap();
+    let audit_before = store.audit_count().unwrap();
+    let file = file_event(
+        "7020",
+        now,
+        "lab-win-01",
+        "j.doe",
+        r"C:\Windows\System32\drivers\etc\hosts",
+        FileOperation::Write,
+        Some("notepad.exe"),
+        None,
+        "win-file-1",
+    );
+    admit_normalized(&mut store, &file, now + Duration::seconds(1));
+    assert!(store.alerts(None, 50).unwrap().is_empty());
+    assert!(store.audit_count().unwrap() > audit_before);
+    assert!(store.audit_count().is_ok_and(|count| count > audit_before));
+}
+
+#[test]
+fn windows_4663_and_4688_feed_protected_file_rules() {
+    let db = TempDb::new();
+    let mut store = Store::open(&db.path).unwrap();
+    let file_xml = fixture("4663.xml");
+    let file = parse_event_xml(&file_xml, "win-1").unwrap();
+    let process_xml = fixture("4688.xml")
+        .replace(
+            "<EventRecordID>1732</EventRecordID>",
+            "<EventRecordID>1745</EventRecordID>",
+        )
+        .replace(
+            "2026-01-10T15:08:22.2500000Z",
+            "2026-01-10T15:07:22.2500000Z",
+        )
+        .replace("0x1f40", "0x2a10")
+        .replace(
+            r"C:\Tools\nmap.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        )
+        .replace(
+            "C:\\Tools\\nmap.exe -sS 198.51.100.0/24",
+            r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile"#,
+        );
+    let process = parse_event_xml(&process_xml, "win-1").unwrap();
+    store
+        .admit(&process, &process_xml, at("2026-01-10T15:07:23Z"))
+        .unwrap();
+    store
+        .admit(&file, &file_xml, at("2026-01-10T15:09:45Z"))
+        .unwrap();
+
+    let alerts = store.alerts(None, 50).unwrap();
+    assert_eq!(alerts.len(), 2);
+    let standalone = alerts
+        .iter()
+        .find(|alert| alert.rule_id == "protected_file_change")
+        .unwrap();
+    assert_eq!(standalone.risk_score, 50);
+    assert_eq!(standalone.risk_level, RiskLevel::Medium);
+    let chain = alerts
+        .iter()
+        .find(|alert| alert.rule_id == "elevation_to_protected_file")
+        .unwrap();
+    assert_eq!(chain.risk_score, 65);
+    assert_eq!(chain.risk_level, RiskLevel::High);
+    assert_eq!(chain.matched_count, 2);
+    let detail = store.alert_detail(chain.id).unwrap().unwrap();
+    assert!(detail
+        .evidence
+        .iter()
+        .any(|item| item.role == "precursor" && item.record_id == "1745"));
+    assert!(detail
+        .evidence
+        .iter()
+        .any(|item| item.role == "trigger" && item.record_id == "1740"));
+
+    let incidents = store.incidents(50).unwrap();
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].rule_family, "filesystem");
+    assert_eq!(incidents[0].severity, RiskLevel::High);
+    assert_eq!(incidents[0].alert_count, 2);
+}
+
+#[test]
+fn legacy_alert_evidence_table_is_migrated_for_precursor_role() {
+    let db = TempDb::new();
+    {
+        let _store = Store::open(&db.path).unwrap();
+    }
+    let connection = rusqlite::Connection::open(&db.path).unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             ALTER TABLE alert_evidence RENAME TO alert_evidence_current;
+             CREATE TABLE alert_evidence (
+                 alert_id INTEGER NOT NULL,
+                 generation TEXT NOT NULL,
+                 record_id TEXT NOT NULL,
+                 role TEXT NOT NULL CHECK (role IN ('trigger', 'failure')),
+                 occurred_at TEXT NOT NULL,
+                 PRIMARY KEY (alert_id, generation, record_id, role),
+                 FOREIGN KEY (alert_id) REFERENCES alert (id) ON DELETE CASCADE
+             );
+             INSERT INTO alert_evidence SELECT * FROM alert_evidence_current;
+             DROP TABLE alert_evidence_current;
+             PRAGMA foreign_keys = ON;",
+        )
+        .unwrap();
+    drop(connection);
+
+    let mut store = Store::open(&db.path).unwrap();
+    let process_time = at("2026-12-22T11:55:00Z");
+    let file_time = at("2026-12-22T12:00:00Z");
+    let process = process_event(
+        "3200",
+        process_time,
+        "edge-01",
+        "andresl",
+        Some(process_fields(
+            Some("bash"),
+            Some("/usr/bin/bash"),
+            Some(true),
+            Some("root"),
+        )),
+    );
+    admit_process(&mut store, &process, process_time + Duration::seconds(1));
+    let file = file_event(
+        "7030",
+        file_time,
+        "edge-01",
+        "andresl",
+        "/etc/shadow",
+        FileOperation::Write,
+        Some("bash"),
+        Some(2000),
+        "linux-file-1",
+    );
+    admit_normalized(&mut store, &file, file_time + Duration::seconds(1));
+    let alerts = store.alerts(None, 50).unwrap();
+    assert!(alerts
+        .iter()
+        .any(|alert| alert.rule_id == "elevation_to_protected_file"));
+    let chain = alerts
+        .iter()
+        .find(|alert| alert.rule_id == "elevation_to_protected_file")
+        .unwrap();
+    let detail = store.alert_detail(chain.id).unwrap().unwrap();
+    assert!(detail
+        .evidence
+        .iter()
+        .any(|item| item.role == "precursor" && item.record_id == "3200"));
 }

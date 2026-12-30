@@ -532,7 +532,7 @@
         const button = document.createElement("button");
         button.type = "button";
         button.className = "evidence-link";
-        const roleLabels = { trigger: "Disparador", failure: "Fallo" };
+        const roleLabels = { trigger: "Disparador", failure: "Fallo", precursor: "Precursor" };
         const role = roleLabels[evidence.role] || "Evidencia";
         button.textContent = `${role}: ${fmtUtc(evidence.occurred_at)} (${evidence.generation}/${evidence.record_id})`;
         button.setAttribute("aria-label", `Abrir evidencia ${role.toLowerCase()} del registro ${evidence.record_id}`);

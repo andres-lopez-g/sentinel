@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS alert_evidence (
     alert_id INTEGER NOT NULL,
     generation TEXT NOT NULL,
     record_id TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('trigger', 'failure')),
+    role TEXT NOT NULL CHECK (role IN ('trigger', 'failure', 'precursor')),
     occurred_at TEXT NOT NULL,
     PRIMARY KEY (alert_id, generation, record_id, role),
     FOREIGN KEY (alert_id) REFERENCES alert (id) ON DELETE CASCADE
@@ -240,6 +240,7 @@ impl Store {
         }
         connection.execute_batch(SCHEMA)?;
         ensure_fact_columns(&connection)?;
+        ensure_alert_evidence_roles(&connection)?;
         let path = fs::canonicalize(path)?;
         Ok(Self { connection, path })
     }
@@ -673,6 +674,46 @@ fn ensure_fact_columns(connection: &Connection) -> Result<(), StoreError> {
     if !columns.iter().any(|name| name == "normalized_json") {
         connection.execute_batch("ALTER TABLE fact ADD COLUMN normalized_json TEXT;")?;
     }
+    Ok(())
+}
+
+/// Databases created before the elevation-to-file chain rule only allowed
+/// `trigger` and `failure` evidence roles. Rebuild the table once to accept
+/// `precursor` links while preserving existing rows.
+fn ensure_alert_evidence_roles(connection: &Connection) -> Result<(), StoreError> {
+    let sql: Option<String> = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'alert_evidence'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(sql) = sql else {
+        return Ok(());
+    };
+    if sql.contains("'precursor'") {
+        return Ok(());
+    }
+    connection.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         BEGIN;
+         ALTER TABLE alert_evidence RENAME TO alert_evidence_legacy;
+         CREATE TABLE alert_evidence (
+             alert_id INTEGER NOT NULL,
+             generation TEXT NOT NULL,
+             record_id TEXT NOT NULL,
+             role TEXT NOT NULL CHECK (role IN ('trigger', 'failure', 'precursor')),
+             occurred_at TEXT NOT NULL,
+             PRIMARY KEY (alert_id, generation, record_id, role),
+             FOREIGN KEY (alert_id) REFERENCES alert (id) ON DELETE CASCADE
+         );
+         INSERT INTO alert_evidence (alert_id, generation, record_id, role, occurred_at)
+             SELECT alert_id, generation, record_id, role, occurred_at
+             FROM alert_evidence_legacy;
+         DROP TABLE alert_evidence_legacy;
+         COMMIT;
+         PRAGMA foreign_keys = ON;",
+    )?;
     Ok(())
 }
 

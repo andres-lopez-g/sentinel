@@ -416,7 +416,7 @@ async fn detection_api_exposes_rules_incidents_alerts_and_workflow() {
     let (status, _, body) = call(&app, Method::GET, "/api/v1/rules", token, None).await;
     assert_eq!(status, StatusCode::OK);
     let rules = json(&body);
-    assert_eq!(rules["items"].as_array().unwrap().len(), 3);
+    assert_eq!(rules["items"].as_array().unwrap().len(), 5);
     assert_eq!(rules["items"][0]["id"], "auth_failure_burst_then_success");
     assert_eq!(rules["items"][0]["version"], "1.0.0");
     assert_eq!(rules["items"][0]["base_impact"], 70);
@@ -427,6 +427,14 @@ async fn detection_api_exposes_rules_incidents_alerts_and_workflow() {
     assert_eq!(rules["items"][2]["version"], "1.0.0");
     assert_eq!(rules["items"][2]["family"], "execution");
     assert_eq!(rules["items"][2]["base_impact"], 50);
+    assert_eq!(rules["items"][3]["id"], "protected_file_change");
+    assert_eq!(rules["items"][3]["version"], "1.0.0");
+    assert_eq!(rules["items"][3]["family"], "filesystem");
+    assert_eq!(rules["items"][3]["base_impact"], 50);
+    assert_eq!(rules["items"][4]["id"], "elevation_to_protected_file");
+    assert_eq!(rules["items"][4]["version"], "1.0.0");
+    assert_eq!(rules["items"][4]["family"], "filesystem");
+    assert_eq!(rules["items"][4]["base_impact"], 50);
 
     let (status, _, body) = call(&app, Method::GET, "/api/v1/incidents", token, None).await;
     assert_eq!(status, StatusCode::OK);

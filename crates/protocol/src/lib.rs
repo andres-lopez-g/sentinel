@@ -12,8 +12,9 @@ pub mod windows;
 
 pub use error::{ParseError, ValidationError};
 pub use model::{
-    EventCategory, EventFields, EventKind, HostFields, LogonType, NormalizedEvent, OsType, Outcome,
-    ProcessFields, SentinelFields, SourceFields, UserFields, PARSER_VERSION, SCHEMA_VERSION,
+    EventCategory, EventFields, EventKind, FileFields, FileOperation, HostFields, LogonType,
+    NormalizedEvent, OsType, Outcome, ProcessFields, SentinelFields, SourceFields, UserFields,
+    PARSER_VERSION, SCHEMA_VERSION,
 };
 pub use validation::{validate, Limit};
 pub use windows::{parse_event_xml, SOURCE_NAMESPACE, WINDOWS_SECURITY_SOURCE};

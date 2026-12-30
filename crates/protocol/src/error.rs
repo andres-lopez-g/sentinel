@@ -15,6 +15,8 @@ pub enum ParseError {
     InvalidLogonType(String),
     #[error("invalid process id: {0}")]
     InvalidProcessId(String),
+    #[error("unsupported object type: {0}")]
+    UnsupportedObjectType(String),
     #[error("event failed validation: {0}")]
     Validation(#[from] ValidationError),
 }
@@ -34,7 +36,7 @@ pub enum ValidationError {
     NilEventId,
     #[error("event code must be numeric")]
     NonNumericCode,
-    #[error("event category must include authentication or process")]
+    #[error("event category must include authentication, process or file")]
     MissingCategory,
     #[error("too many categories")]
     TooManyCategories,

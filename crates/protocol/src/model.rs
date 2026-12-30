@@ -26,6 +26,8 @@ pub struct NormalizedEvent {
     pub source: SourceFields,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<ProcessFields>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileFields>,
     pub sentinel: SentinelFields,
 }
 
@@ -64,6 +66,7 @@ pub enum EventKind {
 pub enum EventCategory {
     Authentication,
     Process,
+    File,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +185,32 @@ pub struct ProcessFields {
     pub elevated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_user: Option<String>,
+}
+
+/// Coarse classification of a file operation derived from the source access
+/// mask. Unknown combinations stay `Other` instead of being guessed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileOperation {
+    Read,
+    Write,
+    Delete,
+    Permissions,
+    Ownership,
+    Other,
+}
+
+/// File access or modification details attached to a file event.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<FileOperation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

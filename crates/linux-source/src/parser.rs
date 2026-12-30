@@ -307,6 +307,7 @@ pub fn normalize_journal_entry(
                     logon_type: Some(LogonType::NETWORK),
                 },
                 process: None,
+                file: None,
                 sentinel: SentinelFields {
                     source: LINUX_JOURNAL_SOURCE.to_string(),
                     provider: identifier.to_string(),
@@ -364,6 +365,7 @@ pub fn normalize_journal_entry(
                     elevated: Some(elevated),
                     effective_user: Some(command.target_user),
                 }),
+                file: None,
                 sentinel: SentinelFields {
                     source: LINUX_JOURNAL_SOURCE.to_string(),
                     provider: identifier.to_string(),

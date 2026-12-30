@@ -8,11 +8,14 @@
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, OptionalExtension, Transaction};
 use sentinel_detection::{
-    alert_fingerprint, match_auth_burst_then_success, match_auth_failure_burst,
+    alert_fingerprint, file_alert_fingerprint, match_auth_burst_then_success,
+    match_auth_failure_burst, match_elevation_to_protected_file, match_protected_file_change,
     match_sensitive_execution, score_auth_burst, score_auth_failure_burst,
-    score_sensitive_execution, sensitive_alert_fingerprint, AuthFailureBurstMatch,
-    LogonObservation, ProcessObservation, RiskBreakdown, RiskLevel, RuleDefinition,
-    BURST_WINDOW_MINUTES, FAILURE_BURST_WINDOW_MINUTES, FOLLOWUP_WINDOW_MINUTES,
+    score_protected_file_change, score_sensitive_execution, sensitive_alert_fingerprint,
+    AuthFailureBurstMatch, ElevationFileMatch, FileObservation, LogonObservation,
+    ProcessObservation, ProtectedFileMatch, RiskBreakdown, RiskLevel, RuleDefinition,
+    BURST_WINDOW_MINUTES, FAILURE_BURST_WINDOW_MINUTES, FILE_CHAIN_WINDOW_MINUTES,
+    FOLLOWUP_WINDOW_MINUTES,
 };
 use sentinel_protocol::{EventCategory, NormalizedEvent, Outcome};
 use serde::{Deserialize, Serialize};
@@ -173,6 +176,12 @@ pub(crate) fn evaluate_event(
     received_at: DateTime<Utc>,
 ) -> Result<(), StoreError> {
     evaluate_sensitive_execution(transaction, event, received_at)?;
+    if event.event.category.contains(&EventCategory::Process)
+        && event.event.outcome == Outcome::Success
+    {
+        evaluate_later_file_events(transaction, event, received_at)?;
+    }
+    evaluate_file_event(transaction, event, received_at)?;
     let Some(observation) = observation_from_event(event) else {
         return Ok(());
     };
@@ -206,28 +215,25 @@ fn executable_basename(value: &str) -> &str {
     value.trim().rsplit(['/', '\\']).next().unwrap_or("").trim()
 }
 
-/// Evaluate a successful process execution against the sensitive-command rule.
-/// Logons and events without a usable host, account or process name are
-/// ignored. Process events have no source IP, which is allowed by this rule.
-fn evaluate_sensitive_execution(
-    transaction: &Transaction<'_>,
-    event: &NormalizedEvent,
-    received_at: DateTime<Utc>,
-) -> Result<(), StoreError> {
+/// Build a typed process observation from a successful process event with a
+/// usable host, account and process name. Executable is used as the process
+/// name fallback when `name` is absent.
+fn process_observation_from_event(event: &NormalizedEvent) -> Option<ProcessObservation> {
     if !event.event.category.contains(&EventCategory::Process)
         || event.event.outcome != Outcome::Success
     {
-        return Ok(());
+        return None;
     }
-    let Some(process) = event.process.as_ref() else {
-        return Ok(());
-    };
+    let process = event.process.as_ref()?;
     let host = event.host.name.trim();
-    let Some(account) = event.user.name.as_deref().map(str::trim) else {
-        return Ok(());
-    };
-    if host.is_empty() || account.is_empty() {
-        return Ok(());
+    let account = event
+        .user
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    if host.is_empty() {
+        return None;
     }
     let process_name = process
         .name
@@ -242,20 +248,31 @@ fn evaluate_sensitive_execution(
                 .map(executable_basename)
                 .filter(|value| !value.is_empty())
                 .map(str::to_string)
-        });
-    let Some(process_name) = process_name else {
-        return Ok(());
-    };
-    let observation = ProcessObservation {
+        })?;
+    Some(ProcessObservation {
         generation: event.sentinel.source_generation.clone(),
         record_id: event.sentinel.record_id.clone(),
         host: host.to_string(),
         account: account.to_string(),
         process_name,
+        pid: process.pid,
         source_ip: event.source.ip.map(|ip| ip.to_string()),
         effective_user: process.effective_user.clone(),
         elevated: process.elevated,
         occurred_at: event.timestamp,
+    })
+}
+
+/// Evaluate a successful process execution against the sensitive-command rule.
+/// Logons and events without a usable host, account or process name are
+/// ignored. Process events have no source IP, which is allowed by this rule.
+fn evaluate_sensitive_execution(
+    transaction: &Transaction<'_>,
+    event: &NormalizedEvent,
+    received_at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    let Some(observation) = process_observation_from_event(event) else {
+        return Ok(());
     };
     let Some(matched) = match_sensitive_execution(&observation) else {
         return Ok(());
@@ -338,6 +355,375 @@ fn evaluate_sensitive_execution(
         params![incident_id, format_time(received_at), body, alert_id],
     )?;
     audit(transaction, received_at, "alert_created", &fingerprint)?;
+    Ok(())
+}
+
+/// Build a typed file observation from a successful file event with a
+/// usable host, account, path and operation.
+fn file_observation_from_event(event: &NormalizedEvent) -> Option<FileObservation> {
+    if !event.event.category.contains(&EventCategory::File)
+        || event.event.outcome != Outcome::Success
+    {
+        return None;
+    }
+    let file = event.file.as_ref()?;
+    let host = event.host.name.trim();
+    let account = event
+        .user
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let path = file
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let operation = file.operation?;
+    if host.is_empty() {
+        return None;
+    }
+    Some(FileObservation {
+        generation: event.sentinel.source_generation.clone(),
+        record_id: event.sentinel.record_id.clone(),
+        host: host.to_string(),
+        account: account.to_string(),
+        path: path.to_string(),
+        operation,
+        process_name: file
+            .process_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        pid: file.pid,
+        occurred_at: event.timestamp,
+    })
+}
+
+/// Evaluate a successful file event against the protected-file rules.
+/// Standalone changes are recorded first; when a preceding elevated process
+/// is attributable the chain rule is recorded too, in the same incident.
+fn evaluate_file_event(
+    transaction: &Transaction<'_>,
+    event: &NormalizedEvent,
+    received_at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    let Some(observation) = file_observation_from_event(event) else {
+        return Ok(());
+    };
+    let Some(protected) = match_protected_file_change(&observation) else {
+        return Ok(());
+    };
+    emit_protected_file_alert(transaction, &protected, received_at)?;
+    let precursors = load_precursor_processes(transaction, &observation)?;
+    if let Some(chain) = match_elevation_to_protected_file(&observation, &precursors) {
+        emit_elevation_file_alert(transaction, &chain, received_at)?;
+    }
+    Ok(())
+}
+
+fn emit_protected_file_alert(
+    transaction: &Transaction<'_>,
+    matched: &ProtectedFileMatch,
+    received_at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    let fingerprint = file_alert_fingerprint(&matched.rule, &matched.observation);
+    if existing_alert_id(transaction, &fingerprint)?.is_some() {
+        return Ok(());
+    }
+    if is_suppressed(
+        transaction,
+        matched.rule.id,
+        &matched.observation.host,
+        &matched.observation.account,
+        received_at,
+    )? {
+        if !suppression_audit_exists(transaction, &fingerprint)? {
+            audit(transaction, received_at, "alert_suppressed", &fingerprint)?;
+        }
+        return Ok(());
+    }
+
+    let score = score_protected_file_change(false, 0);
+    let incident_id = group_or_create_incident(
+        transaction,
+        &matched.rule,
+        &matched.observation.host,
+        &matched.observation.account,
+        score,
+        received_at,
+    )?;
+    transaction.execute(
+        "INSERT INTO alert (
+            fingerprint, rule_id, rule_version, rule_family, host, account,
+            source_ip, trigger_generation, trigger_record_id, incident_id,
+            risk_score, risk_level, score_json, matched_count,
+            window_start, window_end, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        params![
+            fingerprint,
+            matched.rule.id,
+            matched.rule.version,
+            matched.rule.family,
+            matched.observation.host,
+            matched.observation.account,
+            "",
+            matched.observation.generation,
+            matched.observation.record_id,
+            incident_id,
+            score.total,
+            risk_level_name(score.level),
+            serde_json::to_string(&score)?,
+            1_i64,
+            format_time(matched.observation.occurred_at),
+            format_time(matched.observation.occurred_at),
+            format_time(received_at),
+        ],
+    )?;
+    let alert_id = transaction.last_insert_rowid();
+    insert_evidence(
+        transaction,
+        alert_id,
+        &matched.observation.generation,
+        &matched.observation.record_id,
+        "trigger",
+        matched.observation.occurred_at,
+    )?;
+    let body = format!(
+        "{} v{} · score {} ({})",
+        matched.rule.id,
+        matched.rule.version,
+        score.total,
+        risk_level_name(score.level)
+    );
+    transaction.execute(
+        "INSERT INTO case_entry (incident_id, at, kind, actor, body, alert_id)
+         VALUES (?1, ?2, 'alert', 'system', ?3, ?4)",
+        params![incident_id, format_time(received_at), body, alert_id],
+    )?;
+    audit(transaction, received_at, "alert_created", &fingerprint)?;
+    Ok(())
+}
+
+fn emit_elevation_file_alert(
+    transaction: &Transaction<'_>,
+    matched: &ElevationFileMatch,
+    received_at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    let fingerprint = file_alert_fingerprint(&matched.rule, &matched.file);
+    if let Some(alert_id) = existing_alert_id(transaction, &fingerprint)? {
+        insert_evidence(
+            transaction,
+            alert_id,
+            &matched.file.generation,
+            &matched.file.record_id,
+            "trigger",
+            matched.file.occurred_at,
+        )?;
+        insert_evidence(
+            transaction,
+            alert_id,
+            &matched.precursor.generation,
+            &matched.precursor.record_id,
+            "precursor",
+            matched.precursor.occurred_at,
+        )?;
+        let count: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM alert_evidence WHERE alert_id = ?1",
+            params![alert_id],
+            |row| row.get(0),
+        )?;
+        transaction.execute(
+            "UPDATE alert SET
+                matched_count = MAX(matched_count, ?1),
+                window_start = MIN(window_start, ?2),
+                window_end = MAX(window_end, ?3)
+             WHERE id = ?4",
+            params![
+                count,
+                format_time(matched.window_start),
+                format_time(matched.window_end),
+                alert_id
+            ],
+        )?;
+        return Ok(());
+    }
+    if is_suppressed(
+        transaction,
+        matched.rule.id,
+        &matched.file.host,
+        &matched.file.account,
+        received_at,
+    )? {
+        if !suppression_audit_exists(transaction, &fingerprint)? {
+            audit(transaction, received_at, "alert_suppressed", &fingerprint)?;
+        }
+        return Ok(());
+    }
+
+    let score = score_protected_file_change(true, 0);
+    let incident_id = group_or_create_incident(
+        transaction,
+        &matched.rule,
+        &matched.file.host,
+        &matched.file.account,
+        score,
+        received_at,
+    )?;
+    transaction.execute(
+        "INSERT INTO alert (
+            fingerprint, rule_id, rule_version, rule_family, host, account,
+            source_ip, trigger_generation, trigger_record_id, incident_id,
+            risk_score, risk_level, score_json, matched_count,
+            window_start, window_end, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        params![
+            fingerprint,
+            matched.rule.id,
+            matched.rule.version,
+            matched.rule.family,
+            matched.file.host,
+            matched.file.account,
+            "",
+            matched.file.generation,
+            matched.file.record_id,
+            incident_id,
+            score.total,
+            risk_level_name(score.level),
+            serde_json::to_string(&score)?,
+            2_i64,
+            format_time(matched.window_start),
+            format_time(matched.window_end),
+            format_time(received_at),
+        ],
+    )?;
+    let alert_id = transaction.last_insert_rowid();
+    insert_evidence(
+        transaction,
+        alert_id,
+        &matched.file.generation,
+        &matched.file.record_id,
+        "trigger",
+        matched.file.occurred_at,
+    )?;
+    insert_evidence(
+        transaction,
+        alert_id,
+        &matched.precursor.generation,
+        &matched.precursor.record_id,
+        "precursor",
+        matched.precursor.occurred_at,
+    )?;
+    let body = format!(
+        "{} v{} · score {} ({})",
+        matched.rule.id,
+        matched.rule.version,
+        score.total,
+        risk_level_name(score.level)
+    );
+    transaction.execute(
+        "INSERT INTO case_entry (incident_id, at, kind, actor, body, alert_id)
+         VALUES (?1, ?2, 'alert', 'system', ?3, ?4)",
+        params![incident_id, format_time(received_at), body, alert_id],
+    )?;
+    audit(transaction, received_at, "alert_created", &fingerprint)?;
+    Ok(())
+}
+
+/// Load successful elevated-capable process facts (Windows 4688 and sudo
+/// 1003) on the same host and account within the chain window ending at the
+/// file event.
+fn load_precursor_processes(
+    transaction: &Transaction<'_>,
+    file: &FileObservation,
+) -> Result<Vec<ProcessObservation>, StoreError> {
+    let lookback = file.occurred_at - Duration::minutes(FILE_CHAIN_WINDOW_MINUTES);
+    let events = {
+        let mut statement = transaction.prepare(
+            "SELECT normalized_json FROM fact
+             WHERE host = ?1 AND account = ?2 COLLATE NOCASE
+               AND code IN ('4688', '1003') AND outcome = 'success'
+               AND occurred_at >= ?3 AND occurred_at <= ?4
+               AND normalized_json IS NOT NULL
+             ORDER BY occurred_at ASC, generation ASC, CAST(record_id AS INTEGER) ASC",
+        )?;
+        let rows = statement.query_map(
+            params![
+                file.host,
+                file.account,
+                format_time(lookback),
+                format_time(file.occurred_at)
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut events = Vec::new();
+        for row in rows {
+            let json = row?;
+            if let Ok(event) = serde_json::from_str::<NormalizedEvent>(&json) {
+                events.push(event);
+            }
+        }
+        events
+    };
+    Ok(events
+        .iter()
+        .filter_map(process_observation_from_event)
+        .collect())
+}
+
+/// When a process event arrives after a file event was already evaluated,
+/// re-evaluate later file facts in its chain window on the same host and
+/// account so the elevation chain can still be linked.
+fn evaluate_later_file_events(
+    transaction: &Transaction<'_>,
+    process_event: &NormalizedEvent,
+    received_at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    let host = process_event.host.name.trim();
+    let Some(account) = process_event
+        .user
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    if host.is_empty() {
+        return Ok(());
+    }
+    let horizon = process_event.timestamp + Duration::minutes(FILE_CHAIN_WINDOW_MINUTES);
+    let events = {
+        let mut statement = transaction.prepare(
+            "SELECT normalized_json FROM fact
+             WHERE host = ?1 AND account = ?2 COLLATE NOCASE
+               AND code = '4663' AND outcome = 'success'
+               AND occurred_at >= ?3 AND occurred_at <= ?4
+               AND normalized_json IS NOT NULL
+             ORDER BY occurred_at ASC, generation ASC, CAST(record_id AS INTEGER) ASC",
+        )?;
+        let rows = statement.query_map(
+            params![
+                host,
+                account,
+                format_time(process_event.timestamp),
+                format_time(horizon)
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut events = Vec::new();
+        for row in rows {
+            let json = row?;
+            if let Ok(event) = serde_json::from_str::<NormalizedEvent>(&json) {
+                events.push(event);
+            }
+        }
+        events
+    };
+    for event in &events {
+        evaluate_file_event(transaction, event, received_at)?;
+    }
     Ok(())
 }
 
