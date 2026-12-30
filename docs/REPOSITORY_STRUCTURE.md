@@ -1,6 +1,6 @@
 # Repository and engineering standards
 
-Phase 0 contained the design under docs, a contributor guide, documentation checks and the license. Phase 1 introduces the Cargo workspace, the pinned toolchain, `crates/protocol` (event model with optional process fields and `process` category, validation and Windows 4624/4625/4688 parsing), `crates/agent-core` (SQLite spool, bookmarks, gaps, retention, alerts, incidents, workflow and analyst queries, including `sensitive_command_execution` evaluation), `crates/detection` (pure versioned rules, matching and scoring: two authentication rules plus the sensitive-command rule), `crates/windows-source` (Event Log pull subscription), `crates/linux-source` (OpenSSH and sudo journal parsing and `journalctl` cursors), `apps/agent` (Windows/Linux collector loops and synthetic replay tool with `--demo`, `--linux-demo`, `--exec-demo` and `--win-exec-demo`), and the local-profile `apps/api` + `apps/web` loopback API and embedded explorer. Introduce each remaining runtime directory with its first working feature.
+Phase 0 contained the design under docs, a contributor guide, documentation checks and the license. Phase 1 introduces the Cargo workspace, the pinned toolchain, `crates/protocol` (event model with optional process/file fields and `process`/`file` categories, validation and Windows 4624/4625/4688/4663 parsing), `crates/agent-core` (SQLite spool, bookmarks, gaps, retention, alerts, incidents, workflow and analyst queries, including `sensitive_command_execution`, `protected_file_change` and `elevation_to_protected_file` evaluation), `crates/detection` (pure versioned rules, matching and scoring: two authentication rules, the sensitive-command rule and the two filesystem rules), `crates/windows-source` (Event Log pull subscription), `crates/linux-source` (OpenSSH and sudo journal parsing and `journalctl` cursors), `apps/agent` (Windows/Linux collector loops and synthetic replay tool with `--demo`, `--linux-demo`, `--exec-demo`, `--win-exec-demo` and `--win-file-demo`), and the local-profile `apps/api` + `apps/web` loopback API and embedded explorer. Introduce each remaining runtime directory with its first working feature.
 
 ```text
 apps/
@@ -9,9 +9,9 @@ apps/
   web/                   self-contained analyst explorer UI (HTML/CSS/JS)
   server/                fleet ingest, enrollment, query and worker composition
 crates/
-  protocol/              wire types and validation (optional process extension)
+  protocol/              wire types and validation (optional process/file extensions)
   agent-core/            durable spool, source health, detection persistence and analyst queries
-  detection/             pure rules, correlation and scoring (two authentication rules + sensitive-command execution)
+  detection/             pure rules, correlation and scoring (two authentication rules + sensitive command + protected-file/elevation chain)
   windows-source/        Event Log handles, XML mapping and bookmarks
   linux-source/          OpenSSH/sudo journal mapping and journalctl cursors
 workers/ml/              Python experiments and optional scorer

@@ -106,13 +106,14 @@ usage: sentinel-ui [OPTIONS] [RUNE TOOLING FLAGS]
   grouped alerts with rule/version, risk score components (`base_rule_impact`, corroboration, asset
   criticality, total), evidence links (clicking one switches to Events and loads that event's
   detail), the append-only timeline, and a note composer. Each alert's metadata line shows family,
-  host/account, source IP only when non-empty (process alerts omit it), `1 coincidencia` / `N
-  coincidencias`, and the window bounds. Status transition buttons follow the API
+  host/account, source IP only when non-empty (process and file alerts omit it), `1 coincidencia` / `N
+  coincidencias`, and the window bounds. Evidence roles are labelled `Disparador` (`trigger`),
+  `Fallo previo` (`failure`) and `Precursor` (`precursor`). Status transition buttons follow the API
   state machine (`open -> investigating -> resolved -> closed`; reopen from `resolved`/`closed`
   requires a reason). Notes and transitions send `expected_revision`; a `409` conflict is shown
   inline and reloads the incident so the next action uses the current revision; `401` returns to
   the token gate.
-- **Events:** filters for codes `1001`/`1002`/`1003`/`1004`/`4624`/`4625`/`4688` (checkboxes), outcome
+- **Events:** filters for codes `1001`/`1002`/`1003`/`1004`/`4624`/`4625`/`4663`/`4688` (checkboxes), outcome
   (`success`/`failure`), account, source IP, generation and page limit; **Aplicar filtros**,
   **Limpiar** and cursor pagination via **Cargar más** when `next_cursor` is present. Selecting an
   event loads `GET /api/v1/events/{generation}/{record_id}` and renders the summary, pretty-printed
@@ -239,7 +240,7 @@ Example live run against a synthetic Linux demo database:
 ```bash
 cargo build -p sentinel-agent --bin sentinel-replay -p sentinel-api
 target/debug/sentinel-replay --database /tmp/sentinel-ui-live.db --linux-demo
-# or seed sudo process telemetry with --exec-demo (or --win-exec-demo for Windows 4688)
+# or seed sudo process telemetry with --exec-demo (or --win-exec-demo for Windows 4688, --win-file-demo for Windows 4663)
 target/debug/sentinel-api --database /tmp/sentinel-ui-live.db \
   --bind 127.0.0.1:8787 --token-file /tmp/sentinel-ui-live.db.token &
 SENTINEL_TEST_API_URL=http://127.0.0.1:8787 \
